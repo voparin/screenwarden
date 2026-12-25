@@ -1,0 +1,482 @@
+// Names come from the devices, so page content is only ever built from text
+// nodes, never from HTML strings.
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Budapest";
+const REFRESH_MS = 60_000;
+const ONLINE_MS = 3 * 60_000;
+const GENERIC_ERROR = "Valami nem sikerült. Próbáld újra.";
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter((child) => child != null));
+  return node;
+}
+
+// --- Session -----------------------------------------------------------------
+
+const session = {
+  get access() { return localStorage.getItem("sw_access"); },
+  get refresh() { return localStorage.getItem("sw_refresh"); },
+  save(tokens) {
+    localStorage.setItem("sw_access", tokens.access_token);
+    if (tokens.refresh_token) localStorage.setItem("sw_refresh", tokens.refresh_token);
+  },
+  clear() {
+    localStorage.removeItem("sw_access");
+    localStorage.removeItem("sw_refresh");
+  },
+};
+
+// --- API ---------------------------------------------------------------------
+
+class ApiError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// The free server sleeps when idle and needs up to a minute to answer again.
+let slowRequests = 0;
+async function send(path, options) {
+  let slow = false;
+  const slowTimer = setTimeout(() => {
+    slow = true;
+    slowRequests += 1;
+    $("#waking").hidden = false;
+  }, 3000);
+  try {
+    return await fetch(path, { ...options, cache: "no-store", signal: AbortSignal.timeout(90_000) });
+  } catch {
+    throw new ApiError(0, "Nem érem el a szervert. Ellenőrizd az internetet, és próbáld újra.");
+  } finally {
+    clearTimeout(slowTimer);
+    if (slow) slowRequests -= 1;
+    $("#waking").hidden = slowRequests === 0;
+  }
+}
+
+const jsonBody = (method, body) => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: body && JSON.stringify(body),
+});
+
+let refreshing = null;
+function refreshSession() {
+  refreshing ??= (async () => {
+    const response = await send("/auth/refresh", jsonBody("POST", { refresh_token: session.refresh }));
+    if (response.status === 401) return false;
+    if (!response.ok) throw new ApiError(response.status, GENERIC_ERROR);
+    session.save(await response.json());
+    return true;
+  })().finally(() => { refreshing = null; });
+  return refreshing;
+}
+
+async function api(method, path, body) {
+  const attempt = () => {
+    const options = jsonBody(method, body);
+    options.headers.Authorization = `Bearer ${session.access}`;
+    return send(path, options);
+  };
+  let response = await attempt();
+  if (response.status === 401 && session.refresh && await refreshSession()) response = await attempt();
+  if (response.status === 401) {
+    session.clear();
+    showAuth("Lejárt a belépésed, lépj be újra.");
+    throw new ApiError(401, "Lejárt a belépésed.");
+  }
+  if (!response.ok) throw new ApiError(response.status, GENERIC_ERROR);
+  return response.json();
+}
+
+// --- Formatting --------------------------------------------------------------
+
+function duration(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  if (!hours) return `${minutes} perc`;
+  return minutes % 60 ? `${hours} óra ${minutes % 60} perc` : `${hours} óra`;
+}
+
+// The API sends UTC timestamps without a zone marker.
+const parseUtc = (text) => new Date(/(Z|[+-]\d\d:\d\d)$/.test(text) ? text : `${text}Z`);
+
+function lastSeen(text) {
+  if (!text) return "Még nem jelentkezett";
+  const date = parseUtc(text);
+  if (Date.now() - date < ONLINE_MS) return "Most elérhető";
+  return `Utoljára: ${date.toLocaleString("hu-HU", { dateStyle: "medium", timeStyle: "short" })}`;
+}
+
+// --- Dialogs -----------------------------------------------------------------
+
+function showError(root, message) {
+  const box = $(".error", root);
+  box.textContent = message ?? "";
+  box.hidden = !message;
+}
+
+function openDialog(id, who) {
+  const dialog = $(id);
+  showError(dialog, null);
+  const label = $(".who", dialog);
+  if (label) label.textContent = who;
+  dialog.showModal();
+  return dialog;
+}
+
+for (const button of document.querySelectorAll("[data-close]")) {
+  button.addEventListener("click", () => button.closest("dialog").close());
+}
+
+// Runs one submit at a time and shows what went wrong next to the form.
+function onSubmit(form, action) {
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = $("button:not([type=button])", form);
+    if (button.disabled) return;
+    button.disabled = true;
+    showError(form, null);
+    try {
+      await action(Object.fromEntries(new FormData(form)));
+    } catch (error) {
+      showError(form, error instanceof ApiError ? error.message : GENERIC_ERROR);
+      if (!(error instanceof ApiError)) console.error(error);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+// --- Sign in -----------------------------------------------------------------
+
+let signingUp = false;
+
+function setAuthMode(signup) {
+  signingUp = signup;
+  const title = signup ? "Regisztráció" : "Belépés";
+  $("#auth-title").textContent = title;
+  $("#auth-submit").textContent = title;
+  $("#auth-switch").textContent = signup ? "Van már fiókom, belépek" : "Nincs még fiókom, regisztrálok";
+  $("#password-hint").hidden = !signup;
+  const password = $("#auth-form").elements.password;
+  password.autocomplete = signup ? "new-password" : "current-password";
+  if (signup) password.minLength = 10;
+  else password.removeAttribute("minlength");
+  showError($("#auth-form"), null);
+}
+
+function showAuth(notice) {
+  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+  $("#home").hidden = true;
+  $("#devices").replaceChildren();
+  $("#auth").hidden = false;
+  $("#auth-notice").textContent = notice ?? "";
+  $("#auth-notice").hidden = !notice;
+}
+
+$("#auth-switch").addEventListener("click", () => setAuthMode(!signingUp));
+
+onSubmit($("#auth-form"), async ({ email, password }) => {
+  const credentials = { email: email.trim().toLowerCase(), password };
+  const response = await send(signingUp ? "/auth/signup" : "/auth/login", jsonBody("POST", credentials));
+  if (!response.ok) {
+    throw new ApiError(response.status, {
+      401: "Hibás e-mail-cím vagy jelszó.",
+      409: "Ezzel az e-mail-címmel már van fiók. Lépj be.",
+      429: "Túl sok próbálkozás. Várj egy percet.",
+    }[response.status] ?? GENERIC_ERROR);
+  }
+  session.save(await response.json());
+  $("#auth-form").reset();
+  setAuthMode(false);
+  showHome();
+});
+
+$("#logout").addEventListener("click", () => {
+  session.clear();
+  showAuth();
+});
+
+// --- Devices -----------------------------------------------------------------
+
+function showHome() {
+  $("#auth").hidden = true;
+  $("#home").hidden = false;
+  $("#load-error").hidden = true;
+  $("#devices").replaceChildren(el("p", { className: "muted", textContent: "Betöltés…" }));
+  loadDevices();
+}
+
+let latestLoad = 0;
+async function loadDevices() {
+  const load = ++latestLoad;
+  const token = session.refresh;
+  const stale = () => load !== latestLoad || token !== session.refresh;
+  try {
+    const devices = await api("GET", "/devices");
+    await Promise.all(devices.map(async (device) => {
+      device.users = await api("GET", `/devices/${device.id}/users`);
+      if (!device.connected) return;
+      await Promise.all(device.users.map(async (user) => {
+        user.today = await api("GET", `/users/${user.id}/today?tz=${encodeURIComponent(TIME_ZONE)}`);
+      }));
+    }));
+    if (stale()) return;
+    renderDevices(devices);
+    $("#load-error").hidden = true;
+  } catch (error) {
+    if (stale() || error.status === 401) return;
+    if (!(error instanceof ApiError)) console.error(error);
+    $("#load-error").textContent = `Nem sikerült frissíteni. ${error instanceof ApiError ? error.message : GENERIC_ERROR}`;
+    $("#load-error").hidden = false;
+  }
+}
+
+function renderDevices(devices) {
+  devices.sort((a, b) => b.connected - a.connected || a.name.localeCompare(b.name, "hu"));
+  $("#devices").replaceChildren(...(devices.length ? devices.map(deviceCard) : [
+    el("p", { className: "notice", textContent: "Még nincs párosított eszközöd. Add hozzá a gyerek gépét az alábbi gombbal." }),
+  ]));
+}
+
+function deviceCard(device) {
+  const status = device.connected ? lastSeen(device.last_seen_at) : "Leválasztva";
+  const card = el("section", { className: "device" },
+    el("div", { className: "device-head" },
+      el("div", {},
+        el("h2", { textContent: device.name }),
+        el("p", { className: "muted", textContent: status })),
+      device.connected ? button("Leválasztás", () => openDisconnect(device), "link", device.name) : null));
+  if (device.connected && !device.users.length) {
+    card.append(el("p", {
+      className: "muted",
+      textContent: "Párosítva, de még nem küldött adatot. Bekapcsolt gépnél ez egy-két perc.",
+    }));
+  }
+  card.append(...device.users.map((user) => childBlock(device, user)));
+  return card;
+}
+
+function button(text, onClick, className = "", context = "") {
+  const node = el("button", { type: "button", textContent: text, className });
+  if (context) node.setAttribute("aria-label", `${text}: ${context}`);
+  node.addEventListener("click", onClick);
+  return node;
+}
+
+function childBlock(device, user) {
+  const who = `${user.username}, ${device.name}`;
+  const block = el("div", { className: "child" }, el("h3", { textContent: user.username }));
+  const history = button("Előzmények", () => openHistory(user, who), "", who);
+  if (!device.connected) {
+    block.append(el("div", { className: "actions" }, history));
+    return block;
+  }
+
+  const today = user.today;
+  if (today.daily_limit_minutes == null) {
+    block.append(
+      el("p", { className: "remaining", textContent: duration(today.total_seconds) }),
+      el("p", { className: "muted", textContent: "Ennyi a mai használat. Itt még nem állítottál be limitet, az eszköz a sajátját használja." }));
+  } else {
+    const allowed = today.daily_limit_minutes * 60 + today.extra_seconds + today.pending_extra_seconds;
+    const over = today.remaining_seconds === 0;
+    block.classList.toggle("over", over);
+    const fill = el("span");
+    fill.style.width = `${Math.min(100, (today.total_seconds / allowed) * 100)}%`;
+    const meter = el("div", { className: "meter" }, fill);
+    meter.setAttribute("aria-hidden", "true");
+    block.append(
+      el("p", { className: "remaining", textContent: over ? "Lejárt a mai idő" : `${duration(today.remaining_seconds)} maradt` }),
+      meter,
+      el("p", { className: "muted", textContent: `Ma eddig ${duration(today.total_seconds)}, a keret ${duration(allowed)}.` }));
+  }
+  const extra = [];
+  if (today.extra_seconds) extra.push(`Extra idő ma: ${duration(today.extra_seconds)}.`);
+  if (today.pending_extra_seconds) extra.push(`${duration(today.pending_extra_seconds)} extra idő még úton van az eszközre.`);
+  if (extra.length) block.append(el("p", { className: "muted", textContent: extra.join(" ") }));
+
+  block.append(el("div", { className: "actions" },
+    button("Extra idő", () => openGrant(user, who), "", who),
+    button("Limit", () => openLimit(user, who), "", who),
+    history));
+  return block;
+}
+
+// --- Extra time, limits, disconnect ------------------------------------------
+
+let target = null;
+
+function openGrant(user, who) {
+  target = user;
+  const dialog = openDialog("#grant-dialog", who);
+  $("form", dialog).reset();
+}
+
+for (const preset of document.querySelectorAll("[data-minutes]")) {
+  preset.addEventListener("click", () => {
+    $("#grant-dialog form").elements.extra_minutes.value = preset.dataset.minutes;
+  });
+}
+
+onSubmit($("#grant-dialog form"), async ({ extra_minutes }) => {
+  await api("POST", `/users/${target.id}/grants`, { extra_minutes: Number(extra_minutes) });
+  $("#grant-dialog").close();
+  loadDevices();
+});
+
+function openLimit(user, who) {
+  target = user;
+  const fields = $("form", openDialog("#limit-dialog", who)).elements;
+  fields.daily_limit_minutes.value = user.today.daily_limit_minutes ?? 120;
+  fields.warning_minutes.value = user.today.warning_minutes ?? 5;
+  fields.grace_minutes.value = user.today.grace_minutes ?? 5;
+}
+
+onSubmit($("#limit-dialog form"), async (values) => {
+  const limits = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, Number(value)]));
+  await api("PUT", `/users/${target.id}/config`, limits);
+  $("#limit-dialog").close();
+  loadDevices();
+});
+
+function openDisconnect(device) {
+  target = device;
+  openDialog("#disconnect-dialog", device.name);
+}
+
+onSubmit($("#disconnect-dialog form"), async () => {
+  await api("DELETE", `/devices/${target.id}/token`);
+  $("#disconnect-dialog").close();
+  loadDevices();
+});
+
+// --- History -----------------------------------------------------------------
+
+async function openHistory(user, who) {
+  target = user;
+  const dialog = openDialog("#history-dialog", who);
+  const body = $("#history-body");
+  body.replaceChildren(el("p", { className: "muted", textContent: "Betöltés…" }));
+  try {
+    const rows = await api("GET", `/users/${user.id}/history`);
+    if (target === user) body.replaceChildren(historyTable(rows));
+  } catch (error) {
+    if (target !== user) return;
+    body.replaceChildren();
+    showError(dialog, error instanceof ApiError ? error.message : GENERIC_ERROR);
+  }
+}
+
+function historyTable(rows) {
+  const used = new Map(rows.map((row) => [row.date, row.total_seconds]));
+  const now = new Date();
+  const days = Array.from({ length: 30 }, (_, back) => {
+    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - back);
+    const key = [day.getFullYear(), day.getMonth() + 1, day.getDate()]
+      .map((part) => String(part).padStart(2, "0")).join("-");
+    return { day, seconds: used.get(key) };
+  });
+  const known = days.filter(({ seconds }) => seconds != null);
+  if (!known.length) return el("p", { className: "muted", textContent: "Az utolsó 30 napból nincs adat." });
+
+  const longest = Math.max(...known.map(({ seconds }) => seconds), 1);
+  const heading = (text, className = "") => el("th", { scope: "col", textContent: text, className });
+  const body = el("tbody");
+  for (const { day, seconds } of days) {
+    const bar = el("td", { className: "track" });
+    if (seconds) {
+      const fill = el("span");
+      fill.style.width = `${(seconds / longest) * 100}%`;
+      bar.append(fill);
+    }
+    body.append(el("tr", {},
+      el("th", { scope: "row", textContent: day.toLocaleDateString("hu-HU", { month: "short", day: "numeric", weekday: "short" }) }),
+      bar,
+      el("td", { className: "value", textContent: seconds == null ? "–" : duration(seconds) })));
+  }
+  return el("table", {},
+    el("thead", {}, el("tr", {}, heading("Nap"), el("td"), heading("Használat", "value"))),
+    body);
+}
+
+// --- Pairing -----------------------------------------------------------------
+
+let pairing = null;
+
+async function startPairing() {
+  const dialog = $("#pair-dialog");
+  stopPairing();
+  const current = pairing = { timers: [] };
+  showError(dialog, null);
+  $("#pair-waiting").hidden = false;
+  $("#pair-done").hidden = true;
+  $("#pair-renew").hidden = true;
+  $("#pair-code").textContent = "…";
+  $("#pair-expiry").textContent = "";
+  $("#pair-command").textContent = "…";
+  try {
+    const known = new Set((await api("GET", "/devices")).map((device) => device.id));
+    const { code, expires_in_seconds } = await api("POST", "/devices/pairing-code");
+    if (pairing !== current) return;
+    $("#pair-code").textContent = code;
+    $("#pair-command").textContent = `sudo screenwarden register ${code}`;
+    const expiresAt = Date.now() + expires_in_seconds * 1000;
+
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+      $("#pair-expiry").textContent = left
+        ? `Még ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} percig érvényes, egyszer használható.`
+        : "Ez a kód lejárt.";
+      if (!left) {
+        stopPairing();
+        $("#pair-renew").hidden = false;
+      }
+    };
+    const check = async () => {
+      try {
+        const added = (await api("GET", "/devices")).find((device) => !known.has(device.id));
+        if (pairing !== current || !added) return;
+        stopPairing();
+        $("#pair-waiting").hidden = true;
+        $("#pair-done").textContent = `Csatlakozott: ${added.name}`;
+        $("#pair-done").hidden = false;
+        loadDevices();
+      } catch { /* the next check tries again */ }
+    };
+    current.timers.push(setInterval(tick, 1000), setInterval(check, 5000));
+    tick();
+  } catch (error) {
+    if (pairing !== current) return;
+    $("#pair-waiting").hidden = true;
+    $("#pair-renew").hidden = false;
+    showError(dialog, error instanceof ApiError ? error.message : GENERIC_ERROR);
+  }
+}
+
+function stopPairing() {
+  pairing?.timers.forEach(clearInterval);
+  pairing = null;
+}
+
+$("#add-device").addEventListener("click", () => {
+  $("#pair-dialog").showModal();
+  startPairing();
+});
+$("#pair-renew").addEventListener("click", startPairing);
+$("#pair-dialog").addEventListener("close", stopPairing);
+
+// --- Start -------------------------------------------------------------------
+
+function refreshIfVisible() {
+  if (!document.hidden && !$("#home").hidden) loadDevices();
+}
+setInterval(refreshIfVisible, REFRESH_MS);
+document.addEventListener("visibilitychange", refreshIfVisible);
+
+if (session.access) showHome();
+else showAuth();

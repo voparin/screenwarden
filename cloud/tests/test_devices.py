@@ -48,3 +48,20 @@ def test_list_devices_after_registration(client):
     assert r.status_code == 200
     assert len(r.json()) == 1
     assert r.json()[0]["name"] == "Laptop"
+
+
+def test_revoked_device_is_listed_as_disconnected_and_cannot_sync(client):
+    tokens = client.post("/auth/signup", json={"email": "revoke@test.com", "password": "pw"}).json()
+    headers = {"Authorization": f"Bearer {tokens['access_token']}"}
+    code = client.post("/devices/pairing-code", headers=headers).json()["code"]
+    device_token = client.post(
+        "/devices/register", json={"pairing_code": code, "device_name": "Laptop"}
+    ).json()["device_token"]
+    [device] = client.get("/devices", headers=headers).json()
+    assert device["connected"] is True
+
+    assert client.delete(f"/devices/{device['id']}/token", headers=headers).status_code == 200
+    [device] = client.get("/devices", headers=headers).json()
+    assert device["connected"] is False
+    r = client.post("/sync", headers={"X-Device-Token": device_token}, json={"users": []})
+    assert r.status_code == 401
