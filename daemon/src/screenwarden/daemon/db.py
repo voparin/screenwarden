@@ -101,6 +101,15 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def get_granted_seconds(self, user: str, day: date) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                """SELECT COALESCE(SUM(extra_seconds), 0) AS total FROM time_grants
+                   WHERE user = ? AND date(granted_at) = ?""",
+                (user, day.isoformat()),
+            ).fetchone()
+        return row["total"]
+
     def mark_grant_processed(self, grant_id: int):
         with self._lock:
             self._conn.execute(

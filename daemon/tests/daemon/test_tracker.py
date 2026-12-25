@@ -103,3 +103,44 @@ def test_grant_while_locked_unlocks():
     db.add_time_grant("jakob", datetime(2026, 8, 27, 10, 1, 0), 600, None)
     tracker.tick(active=False, now=datetime(2026, 8, 27, 10, 1, 30), today=day)
     assert tracker.state == TrackerState.OK
+
+
+def _ticks(tracker, day, count):
+    states = []
+    for _ in range(count):
+        tracker.tick(active=True, now=datetime(day.year, day.month, day.day, 10), today=day)
+        states.append(tracker.state)
+    return states
+
+
+def test_new_day_resets_lock_and_locks_again():
+    tracker = Tracker("jakob", make_db(), make_config(limit_min=2, warn_min=1, grace_min=1))
+    first = _ticks(tracker, date(2026, 8, 27), 8)
+    second = _ticks(tracker, date(2026, 8, 28), 8)
+    assert first[-1] == TrackerState.LOCKED
+    assert second == first
+
+
+def test_grant_does_not_carry_over_to_next_day():
+    db = make_db()
+    tracker = Tracker("jakob", db, make_config(limit_min=1, warn_min=0, grace_min=0))
+    db.add_time_grant("jakob", datetime(2026, 8, 27, 10), 600, None)
+    assert _ticks(tracker, date(2026, 8, 27), 3)[-1] == TrackerState.OK
+    assert _ticks(tracker, date(2026, 8, 28), 3)[-1] == TrackerState.LOCKED
+
+
+def test_grant_survives_daemon_restart():
+    db = make_db()
+    config = make_config(limit_min=1, warn_min=0, grace_min=0)
+    day = date(2026, 8, 27)
+    db.add_time_grant("jakob", datetime(2026, 8, 27, 10), 600, None)
+    _ticks(Tracker("jakob", db, config), day, 1)
+    assert _ticks(Tracker("jakob", db, config), day, 3)[-1] == TrackerState.OK
+
+
+def test_raised_limit_unlocks():
+    tracker = Tracker("jakob", make_db(), make_config(limit_min=1, warn_min=0, grace_min=0))
+    day = date(2026, 8, 27)
+    assert _ticks(tracker, day, 2)[-1] == TrackerState.LOCKED
+    tracker._config = make_config(limit_min=60)
+    assert _ticks(tracker, day, 1)[-1] == TrackerState.OK
