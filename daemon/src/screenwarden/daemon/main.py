@@ -60,7 +60,14 @@ def run():
     detectors: dict[str, SessionDetector] = {}
     enforcers: dict[str, Enforcer] = {}
 
+    # Limits set from the cloud. They win over the config file, which is
+    # re-read on every tick, and last until the daemon restarts.
+    cloud_users: dict[str, UserConfig] = {}
+
     def rebuild_trackers():
+        for username, user_cfg in cloud_users.items():
+            if username in config.users:
+                config.users[username] = user_cfg
         for username, user_cfg in config.users.items():
             if username not in trackers:
                 trackers[username] = Tracker(username, db, user_cfg)
@@ -128,12 +135,14 @@ def run():
                                 warning_minutes=payload["warning_minutes"],
                                 grace_minutes=payload["grace_minutes"],
                             )
+                            cloud_users[cmd["username"]] = new_cfg
                             config.users[cmd["username"]] = new_cfg
                             trackers[cmd["username"]]._config = new_cfg
                             logger.info("Cloud config update applied for %s", cmd["username"])
                     for username, cfg in result.config.items():
                         if username in config.users:
                             new_cfg = UserConfig(**cfg)
+                            cloud_users[username] = new_cfg
                             if new_cfg != config.users[username]:
                                 config.users[username] = new_cfg
                                 trackers[username]._config = new_cfg
