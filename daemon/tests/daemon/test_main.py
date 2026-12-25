@@ -1,3 +1,4 @@
+from datetime import datetime
 from unittest.mock import patch
 
 import pytest
@@ -46,3 +47,40 @@ def test_cloud_limit_is_enforced_and_survives_config_reload(tmp_path, first_resu
         daemon_main.run()
 
     assert limits == [120, 30, 30]
+
+
+def test_locks_again_every_tick_until_extra_time_is_granted(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "users: {jakob: {daily_limit_minutes: 1, warning_minutes: 0, grace_minutes: 0}}\n"
+    )
+    db_path = str(tmp_path / "usage.db")
+    locks_per_tick = []
+    sessions = {"ids": ["2"]}
+
+    def end_of_tick(_):
+        locks_per_tick.append(lock.call_count)
+        lock.reset_mock()
+        tick = len(locks_per_tick)
+        sessions["ids"] = [] if tick == 4 else ["2"]  # logged out for one tick
+        if tick == 5:
+            db = daemon_main.Database(db_path)
+            db.add_time_grant("jakob", datetime.now(), 600, None)
+            db.close()
+        if tick == 6:
+            raise StopLoop
+
+    with (
+        patch.object(daemon_main, "DB_PATH", db_path),
+        patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+        patch.object(daemon_main.uvicorn, "run"),
+        patch.object(daemon_main.signal, "signal"),
+        patch.object(daemon_main.time, "sleep", side_effect=end_of_tick),
+        patch.object(daemon_main.SessionDetector, "get_session_ids", lambda self: sessions["ids"]),
+        patch.object(daemon_main.Enforcer, "send_desktop_notification"),
+        patch.object(daemon_main.Enforcer, "lock_sessions") as lock,
+        pytest.raises(StopLoop),
+    ):
+        daemon_main.run()
+
+    assert locks_per_tick == [0, 1, 1, 1, 0, 0]

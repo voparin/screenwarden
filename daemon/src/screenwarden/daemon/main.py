@@ -106,7 +106,12 @@ def run():
                 tracker.tick(active=active, now=now, today=today)
 
                 if tracker.state != prev_state:
-                    _handle_state_change(username, tracker.state, prev_state, detector, enforcer)
+                    _handle_state_change(tracker.state, prev_state, enforcer)
+
+                # Every tick, not just on the change: the child can unlock the
+                # screen with their own password.
+                if active and tracker.state == TrackerState.LOCKED:
+                    enforcer.lock_sessions(detector.get_session_ids())
 
             # Cloud sync — runs after local enforcement, never disrupts it
             if cloud:
@@ -159,10 +164,8 @@ def run():
 
 
 def _handle_state_change(
-    username: str,
     new_state: TrackerState,
     prev_state: TrackerState,
-    detector: SessionDetector,
     enforcer: Enforcer,
 ):
     if new_state == TrackerState.WARNING:
@@ -175,12 +178,6 @@ def _handle_state_change(
             "Screen time limit reached",
             "Your screen will lock in 5 minutes.",
         )
-    elif new_state == TrackerState.LOCKED:
-        session_id = detector.get_session_id()
-        if session_id:
-            enforcer.lock_session(session_id)
-        else:
-            logger.warning("Cannot lock session for %s: no active session found", username)
     elif new_state == TrackerState.OK and prev_state in (TrackerState.WARNING, TrackerState.GRACE):
         enforcer.send_desktop_notification(
             "Extra time granted",

@@ -35,17 +35,30 @@ def test_is_active_returns_false_when_different_user():
         assert detector.is_active() is False
 
 
-def test_get_session_id_returns_id_for_user():
+def test_get_session_ids_returns_id_for_user():
     detector = SessionDetector("jakob")
     with patch("screenwarden.daemon.session.subprocess.run") as mock_run:
         mock_run.return_value.stdout = make_loginctl_output("jakob", session_id="7")
         mock_run.return_value.returncode = 0
-        assert detector.get_session_id() == "7"
+        assert detector.get_session_ids() == ["7"]
 
 
-def test_get_session_id_returns_none_when_not_active():
+def test_get_session_ids_returns_empty_when_not_active():
     detector = SessionDetector("jakob")
     with patch("screenwarden.daemon.session.subprocess.run") as mock_run:
         mock_run.return_value.stdout = make_empty_loginctl_output()
         mock_run.return_value.returncode = 0
-        assert detector.get_session_id() is None
+        assert detector.get_session_ids() == []
+
+
+def test_get_session_ids_returns_every_session_of_the_user():
+    # Format of systemd 256+, which also lists the user manager
+    output = (
+        "SESSION  UID USER  SEAT  LEADER CLASS   TTY  IDLE SINCE\n"
+        "      1 1000 jakob -     900    manager -    no   -\n"
+        "      2 1000 jakob seat0 910    user    tty2 no   -\n"
+        "      3 1001 anna  -     920    user    -    no   -\n"
+    )
+    with patch("screenwarden.daemon.session.subprocess.run") as mock_run:
+        mock_run.return_value.stdout = output
+        assert SessionDetector("jakob").get_session_ids() == ["1", "2"]
