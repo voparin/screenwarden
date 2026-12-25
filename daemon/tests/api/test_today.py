@@ -1,3 +1,4 @@
+import hashlib
 import pytest
 from datetime import date
 from httpx import AsyncClient, ASGITransport
@@ -14,7 +15,7 @@ def make_app():
     config.users = {
         "jakob": UserConfig(daily_limit_minutes=120, warning_minutes=5, grace_minutes=5)
     }
-    return create_app(db=db, config=config, password="secret"), db
+    return create_app(db=db, config=config, password_hash=hashlib.sha256("secret".encode()).hexdigest()), db
 
 
 @pytest.mark.asyncio

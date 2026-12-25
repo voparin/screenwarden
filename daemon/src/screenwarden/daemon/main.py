@@ -36,7 +36,7 @@ def run():
     config.load()
 
     # Start the parent dashboard API in a background thread
-    api_app = create_app(db=db, config=config, password=config.dashboard.password_hash)
+    api_app = create_app(db=db, config=config, password_hash=config.dashboard.password_hash)
     api_thread = threading.Thread(
         target=uvicorn.run,
         args=(api_app,),
