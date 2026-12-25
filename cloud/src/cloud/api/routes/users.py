@@ -1,5 +1,6 @@
-from datetime import date, datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Optional
+from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -20,21 +21,62 @@ def get_user_for_family(user_id: str, family_id: str, db: Session) -> ChildUser:
     return user
 
 
+def get_zone(tz: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(tz)
+    except (KeyError, ValueError, OSError):
+        raise HTTPException(status_code=422, detail="Unknown time zone")
+
+
+def granted_seconds_today(user_id: str, zone: ZoneInfo, now: datetime, db: Session) -> tuple[int, int]:
+    """Extra time that counts today, as (applied, still waiting for the device).
+
+    The device adds a grant to the day it picks it up, so that is what decides
+    the day here too, not when the parent created it.
+    """
+    today = now.astimezone(zone).date()
+
+    def utc_midnight(day):
+        # The database holds naive UTC timestamps
+        return datetime.combine(day, time.min, zone).astimezone(timezone.utc).replace(tzinfo=None)
+
+    grants = db.query(Command).filter_by(user_id=user_id, type="grant")
+    applied = grants.filter(
+        Command.picked_up_at >= utc_midnight(today),
+        Command.picked_up_at < utc_midnight(today + timedelta(days=1)),
+    )
+    pending = grants.filter(Command.picked_up_at.is_(None))
+    return (
+        sum(c.payload["extra_seconds"] for c in applied),
+        sum(c.payload["extra_seconds"] for c in pending),
+    )
+
+
 @router.get("/{user_id}/today")
 def get_today(
     user_id: str,
+    tz: str = "UTC",
     family_id: str = Depends(get_current_family_id),
     db: Session = Depends(get_db),
 ):
     user = get_user_for_family(user_id, family_id, db)
-    row = db.query(DailyUsageMirror).filter_by(user_id=user.id, date=date.today()).first()
+    zone = get_zone(tz)
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(zone).date()
+    row = db.query(DailyUsageMirror).filter_by(user_id=user.id, date=today).first()
     cfg = db.query(ConfigMirror).filter_by(user_id=user.id).first()
     total = row.total_seconds if row else 0
-    limit_sec = (cfg.daily_limit_minutes * 60) if cfg else None
+    applied, pending = granted_seconds_today(user.id, zone, now, db)
+    limit_sec = (cfg.daily_limit_minutes * 60 + applied + pending) if cfg else None
     return {
+        "date": str(today),
         "total_seconds": total,
         "daily_limit_minutes": cfg.daily_limit_minutes if cfg else None,
-        "remaining_seconds": max(0, limit_sec - total) if limit_sec else None,
+        "warning_minutes": cfg.warning_minutes if cfg else None,
+        "grace_minutes": cfg.grace_minutes if cfg else None,
+        "extra_seconds": applied,
+        "pending_extra_seconds": pending,
+        "remaining_seconds": max(0, limit_sec - total) if cfg else None,
     }
 
 

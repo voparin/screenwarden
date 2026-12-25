@@ -9,6 +9,10 @@ from cloud.api.auth import get_current_family_id, generate_device_token, generat
 
 router = APIRouter()
 
+# Revoked devices keep their row, and so their history. The prefix marks them:
+# real tokens are plain hex.
+REVOKED_PREFIX = "revoked-"
+
 
 class RegisterRequest(BaseModel):
     pairing_code: str
@@ -22,7 +26,13 @@ def list_devices(
 ):
     devices = db.query(Device).filter_by(family_id=family_id).all()
     return [
-        {"id": d.id, "name": d.name, "last_seen_at": d.last_seen_at, "registered_at": d.registered_at}
+        {
+            "id": d.id,
+            "name": d.name,
+            "last_seen_at": d.last_seen_at,
+            "registered_at": d.registered_at,
+            "connected": not d.device_token.startswith(REVOKED_PREFIX),
+        }
         for d in devices
     ]
 
@@ -111,6 +121,6 @@ def revoke_device_token(
     device = db.query(Device).filter_by(id=device_id, family_id=family_id).first()
     if not device:
         raise HTTPException(status_code=404, detail="Device not found")
-    device.device_token = generate_device_token()
+    device.device_token = REVOKED_PREFIX + generate_device_token()
     db.commit()
     return {"revoked": True}

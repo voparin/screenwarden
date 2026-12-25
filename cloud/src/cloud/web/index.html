@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>ScreenWarden</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" type="module"></script>
+</head>
+<body>
+<p id="waking" class="banner" role="status" hidden>A szerver most ébred, ez akár egy percig is tarthat…</p>
+
+<main id="auth" class="auth" hidden>
+  <h1>ScreenWarden</h1>
+  <p id="auth-notice" class="notice" role="status" hidden></p>
+  <form id="auth-form">
+    <h2 id="auth-title">Belépés</h2>
+    <label>E-mail-cím
+      <input name="email" type="email" autocomplete="username" autocapitalize="none" required>
+    </label>
+    <label>Jelszó
+      <input name="password" type="password" autocomplete="current-password" required>
+      <small id="password-hint" hidden>Legalább 10 karakter.</small>
+    </label>
+    <p class="error" role="alert" hidden></p>
+    <button class="primary" id="auth-submit">Belépés</button>
+  </form>
+  <button class="link" id="auth-switch" type="button">Nincs még fiókom, regisztrálok</button>
+</main>
+
+<div id="home" hidden>
+  <header>
+    <h1>ScreenWarden</h1>
+    <button class="link" id="logout" type="button">Kilépés</button>
+  </header>
+  <main>
+    <p id="load-error" class="notice" role="alert" hidden></p>
+    <div id="devices" aria-live="off"><p class="muted">Betöltés…</p></div>
+    <button class="primary" id="add-device" type="button">Eszköz hozzáadása</button>
+  </main>
+</div>
+
+<dialog id="pair-dialog" aria-labelledby="pair-title">
+  <h2 id="pair-title">Eszköz hozzáadása</h2>
+  <div id="pair-waiting">
+    <p>Párosító kód:</p>
+    <p id="pair-code" class="code"></p>
+    <p id="pair-expiry" class="muted"></p>
+    <h3>Linuxos gépen</h3>
+    <p>Futtasd rendszergazdaként a gyerek gépén:</p>
+    <pre id="pair-command" tabindex="0"></pre>
+    <h3>Telefonon</h3>
+    <p>A telefonos app ugyanezt a kódot kéri majd. Az app még készül.</p>
+  </div>
+  <p id="pair-done" class="success" role="status" hidden></p>
+  <p class="error" role="alert" hidden></p>
+  <div class="actions">
+    <button type="button" id="pair-renew" hidden>Új kód</button>
+    <button type="button" data-close>Bezárás</button>
+  </div>
+</dialog>
+
+<dialog id="grant-dialog" aria-labelledby="grant-title">
+  <form>
+    <h2 id="grant-title">Extra idő</h2>
+    <p class="who muted"></p>
+    <div class="presets" role="group" aria-label="Gyors választás">
+      <button type="button" data-minutes="15">15 perc</button>
+      <button type="button" data-minutes="30">30 perc</button>
+      <button type="button" data-minutes="60">60 perc</button>
+    </div>
+    <label>Perc
+      <input name="extra_minutes" type="number" inputmode="numeric" min="1" max="600" value="15" required>
+    </label>
+    <p class="muted">Aznapra szól, amikor az eszköz megkapja.</p>
+    <p class="error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" data-close>Mégse</button>
+      <button class="primary">Extra idő adása</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="limit-dialog" aria-labelledby="limit-title">
+  <form>
+    <h2 id="limit-title">Napi limit</h2>
+    <p class="who muted"></p>
+    <label>Napi limit (perc)
+      <input name="daily_limit_minutes" type="number" inputmode="numeric" min="1" max="1440" required>
+    </label>
+    <label>Figyelmeztetés a limit előtt (perc)
+      <input name="warning_minutes" type="number" inputmode="numeric" min="0" max="120" required>
+    </label>
+    <label>Türelmi idő a zárolás előtt (perc)
+      <input name="grace_minutes" type="number" inputmode="numeric" min="0" max="120" required>
+    </label>
+    <p class="error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" data-close>Mégse</button>
+      <button class="primary">Mentés</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="history-dialog" aria-labelledby="history-title">
+  <h2 id="history-title">Utolsó 30 nap</h2>
+  <p class="who muted"></p>
+  <div id="history-body"></div>
+  <p class="error" role="alert" hidden></p>
+  <div class="actions"><button type="button" data-close>Bezárás</button></div>
+</dialog>
+
+<dialog id="disconnect-dialog" aria-labelledby="disconnect-title">
+  <form>
+    <h2 id="disconnect-title">Leválasztod az eszközt?</h2>
+    <p class="who"></p>
+    <p>Innen többé nem látod a friss használatot, és nem tudsz limitet vagy extra időt küldeni rá. A gépen lévő program ettől nem törlődik, tovább korlátoz a saját beállításai szerint. Később új kóddal újra párosíthatod.</p>
+    <p class="error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" data-close>Mégse</button>
+      <button class="danger">Leválasztás</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>
