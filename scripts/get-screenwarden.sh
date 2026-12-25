@@ -3,95 +3,102 @@
 # Usage:
 #   Install/update: curl -fsSL https://raw.githubusercontent.com/voparin/screenwarden/main/scripts/get-screenwarden.sh | sudo bash
 #   Uninstall:      curl -fsSL https://raw.githubusercontent.com/voparin/screenwarden/main/scripts/get-screenwarden.sh | sudo bash -s -- --uninstall
+#
+# Installs into its own virtualenv, because current distros don't allow pip to
+# install into the system Python (PEP 668).
 
 set -euo pipefail
 
-UNINSTALL=0
-for arg in "${@:-}"; do
-  [[ "$arg" == "--uninstall" ]] && UNINSTALL=1
-done
+VENV=/opt/screenwarden
+BIN_DIR=/usr/local/bin
+CONFIG=/etc/screenwarden/config.yaml
+UNIT=/etc/systemd/system/screenwarden.service
+# What pip installs; can point to a local wheel for testing
+PACKAGE="${SCREENWARDEN_PACKAGE:-screenwarden}"
 
 log() { echo "[screenwarden] $*"; }
 err() { echo "[screenwarden] ERROR: $*" >&2; exit 1; }
 
-# Must run as root
-[[ "$(id -u)" -eq 0 ]] || err "This script must be run as root. Use: sudo bash"
+# Older versions of this script installed into the system Python
+remove_system_package() {
+  python3 -m pip show screenwarden &>/dev/null || return 0
+  log "Removing the old system-wide package..."
+  python3 -m pip uninstall -y screenwarden 2>/dev/null \
+    || python3 -m pip uninstall -y --break-system-packages screenwarden \
+    || log "Could not remove it. Remove it by hand: pip uninstall screenwarden"
+}
 
-if [[ "$UNINSTALL" -eq 1 ]]; then
+uninstall() {
   log "Uninstalling screenwarden..."
+  systemctl disable --now screenwarden 2>/dev/null || true
+  remove_system_package
 
-  if systemctl is-active --quiet screenwarden 2>/dev/null; then
-    log "Stopping service..."
-    systemctl stop screenwarden
-  fi
-
-  if systemctl is-enabled --quiet screenwarden 2>/dev/null; then
-    log "Disabling service..."
-    systemctl disable screenwarden
-  fi
-
-  if command -v screenwarden &>/dev/null; then
-    log "Removing Python package..."
-    pip uninstall -y screenwarden
-  fi
-
-  [[ -d /etc/screenwarden ]] && { log "Removing config..."; rm -rf /etc/screenwarden; }
-  [[ -d /var/lib/screenwarden ]] && { log "Removing database..."; rm -rf /var/lib/screenwarden; }
-  if [[ -f /etc/systemd/system/screenwarden.service ]]; then
-    log "Removing systemd unit..."
-    rm -f /etc/systemd/system/screenwarden.service
-  fi
+  local name
+  for name in screenwarden screenwarden-daemon; do
+    if [[ "$(readlink "$BIN_DIR/$name" || true)" == "$VENV/bin/$name" ]]; then
+      rm -f "$BIN_DIR/$name"
+    fi
+  done
+  rm -rf "$VENV" /etc/screenwarden /var/lib/screenwarden
+  rm -f "$UNIT"
   systemctl daemon-reload
-
   log "screenwarden has been uninstalled."
-  exit 0
-fi
+}
 
-# Check Python 3.11+
-if ! command -v python3 &>/dev/null; then
-  err "Python 3 is not installed. Install it first: sudo apt install python3 (Debian/Ubuntu) or sudo dnf install python3 (Fedora)"
-fi
+check_python() {
+  command -v python3 &>/dev/null \
+    || err "Python 3 is not installed. Install it first: sudo apt install python3 (Debian/Ubuntu) or sudo dnf install python3 (Fedora)"
+  python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' \
+    || err "Python 3.11+ is required (found $(python3 -V)). Upgrade Python first."
 
-# Ensure pip is available — install it automatically if missing
-if ! python3 -m pip --version &>/dev/null; then
-  log "pip not found. Installing pip..."
-  if command -v apt-get &>/dev/null; then
-    apt-get install -y python3-pip
-  elif command -v dnf &>/dev/null; then
-    dnf install -y python3-pip
-  elif command -v zypper &>/dev/null; then
-    zypper install -y python3-pip
-  else
-    # Fallback: use get-pip.py
-    log "No known package manager found. Downloading get-pip.py..."
-    python3 <(curl -fsSL https://bootstrap.pypa.io/get-pip.py)
+  # Debian and Ubuntu ship the venv module separately
+  if ! python3 -c 'import ensurepip' &>/dev/null; then
+    command -v apt-get &>/dev/null || err "Python's venv module is missing. Install it first."
+    log "Installing python3-venv..."
+    apt-get update -qq
+    apt-get install -y python3-venv
   fi
-fi
+}
 
-PYTHON_VERSION=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
-PYTHON_MAJOR=$(echo "$PYTHON_VERSION" | cut -d. -f1)
-PYTHON_MINOR=$(echo "$PYTHON_VERSION" | cut -d. -f2)
+install_package() {
+  # Also rebuilds a venv broken by a distro upgrade that replaced Python
+  if ! "$VENV/bin/python" -m pip --version &>/dev/null; then
+    python3 -m venv --clear "$VENV"
+  fi
+  "$VENV/bin/python" -m pip install --quiet --upgrade "$PACKAGE"
+  remove_system_package
+  mkdir -p "$BIN_DIR"
+  ln -sf "$VENV/bin/screenwarden" "$VENV/bin/screenwarden-daemon" "$BIN_DIR/"
+  log "Installed version $("$VENV/bin/python" -c 'from importlib.metadata import version; print(version("screenwarden"))')."
+}
 
-if [[ "$PYTHON_MAJOR" -lt 3 ]] || { [[ "$PYTHON_MAJOR" -eq 3 ]] && [[ "$PYTHON_MINOR" -lt 11 ]]; }; then
-  err "Python 3.11+ is required (found $PYTHON_VERSION). Upgrade Python first."
-fi
+main() {
+  [[ "$(id -u)" -eq 0 ]] || err "This script must be run as root. Use: sudo bash"
+  if [[ "${1:-}" == "--uninstall" ]]; then
+    uninstall
+    return
+  fi
 
-log "Python $PYTHON_VERSION found."
+  check_python
+  install_package
 
-if command -v screenwarden &>/dev/null; then
-  # Update mode
-  CURRENT=$(screenwarden --version 2>/dev/null || echo "unknown")
-  log "screenwarden already installed ($CURRENT). Upgrading..."
-  pip install --upgrade screenwarden
-  NEW=$(screenwarden --version 2>/dev/null || echo "unknown")
-  log "Upgraded to $NEW."
-  log "Restarting service..."
-  systemctl restart screenwarden
-  log "Done. screenwarden is running."
-else
-  # Fresh install
-  log "Installing screenwarden..."
-  pip install screenwarden
-  log "Running setup..."
-  screenwarden install
-fi
+  if [[ -f "$CONFIG" && -f "$UNIT" ]]; then
+    sed -i "s|^ExecStart=.*|ExecStart=$VENV/bin/screenwarden-daemon|" "$UNIT"
+    systemctl daemon-reload
+    systemctl restart screenwarden
+    log "Updated. screenwarden is running."
+  elif { : </dev/tty; } 2>/dev/null; then
+    # stdin is this script when piped from curl, so ask on the terminal
+    # When piped, sudo starts this shell in the background of its terminal and
+    # brings it forward on the first read. That read has to come from the shell
+    # itself: a child process doing it would stay stopped.
+    local _
+    read -rp "[screenwarden] Press Enter to start the setup: " _ </dev/tty
+    PATH="$VENV/bin:$PATH" "$VENV/bin/screenwarden" install </dev/tty
+  else
+    err "No terminal to ask for the settings. Finish with: sudo $BIN_DIR/screenwarden install"
+  fi
+}
+
+# Runs only once the whole script has been read from the pipe
+main "$@"

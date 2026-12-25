@@ -3,10 +3,10 @@ name: Daemon CI
 on:
   push:
     branches: [main]
-    paths: ["daemon/**", ".github/workflows/daemon.yml"]
+    paths: ["daemon/**", "scripts/**", ".github/workflows/daemon.yml"]
   pull_request:
     branches: [main]
-    paths: ["daemon/**", ".github/workflows/daemon.yml"]
+    paths: ["daemon/**", "scripts/**", ".github/workflows/daemon.yml"]
 
 jobs:
   test:
@@ -34,3 +34,15 @@ jobs:
 
       - name: Build package
         run: hatch build
+
+  installer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install, update and uninstall on a real system
+        run: |
+          python3 -m venv /tmp/tools
+          /tmp/tools/bin/pip install -q build pexpect
+          /tmp/tools/bin/python -m build --wheel -o /tmp/dist daemon
+          /tmp/tools/bin/python scripts/test-installer.py /tmp/dist/*.whl
