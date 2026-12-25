@@ -1,14 +1,19 @@
-name: CI and Deploy
+name: Cloud CI and Deploy
 
 on:
   push:
     branches: [main]
+    paths: ["cloud/**", ".github/workflows/cloud.yml"]
   pull_request:
     branches: [main]
+    paths: ["cloud/**", ".github/workflows/cloud.yml"]
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloud
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,4 +29,4 @@ jobs:
     steps:
       - name: Trigger Render deploy
         run: |
-          curl -s -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}"
+          curl -fsS -X POST "${{ secrets.RENDER_DEPLOY_HOOK }}"

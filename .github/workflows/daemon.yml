@@ -1,14 +1,19 @@
-name: CI
+name: Daemon CI
 
 on:
   push:
     branches: [main]
+    paths: ["daemon/**", ".github/workflows/daemon.yml"]
   pull_request:
     branches: [main]
+    paths: ["daemon/**", ".github/workflows/daemon.yml"]
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: daemon
 
     steps:
       - uses: actions/checkout@v4
