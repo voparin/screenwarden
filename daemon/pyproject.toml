@@ -41,7 +41,6 @@ Issues = "https://github.com/voparin/screenwarden/issues"
 
 [project.scripts]
 screenwarden = "screenwarden.cli.main:main"
-screenwarden-notify = "screenwarden.notifier.main:main"
 screenwarden-daemon = "screenwarden.daemon.main:main"
 
 [tool.pytest.ini_options]

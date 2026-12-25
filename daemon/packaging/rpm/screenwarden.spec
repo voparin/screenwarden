@@ -16,4 +16,3 @@ pip3 install screenwarden --root=%{buildroot}
 %files
 %{_bindir}/screenwarden
 %{_bindir}/screenwarden-daemon
-%{_bindir}/screenwarden-notify

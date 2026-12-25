@@ -30,18 +30,26 @@ def test_lock_session_falls_back_to_vlock_on_failure():
         )
 
 
-def test_send_notify_calls_su_with_notify_send():
-    enforcer = Enforcer("jakob")
-    with patch("screenwarden.daemon.enforcer.subprocess.run") as mock_run:
+def test_notification_is_sent_as_the_user_on_their_session_bus():
+    with (
+        patch("screenwarden.daemon.enforcer.pwd.getpwnam") as getpwnam,
+        patch("screenwarden.daemon.enforcer.subprocess.run") as mock_run,
+    ):
+        getpwnam.return_value.pw_uid = 1001
         mock_run.return_value.returncode = 0
-        enforcer.send_desktop_notification("Screen time warning", "5 minutes left")
-        mock_run.assert_called_once_with(
-            [
-                "su", "-", "jakob", "-c",
-                "notify-send 'Screen time warning' '5 minutes left'",
-            ],
-            capture_output=True,
-        )
+        Enforcer("jakob").send_desktop_notification("Screen time warning", "5 minutes left")
+    assert mock_run.call_args.args[0] == [
+        "runuser", "-u", "jakob", "--",
+        "env",
+        "XDG_RUNTIME_DIR=/run/user/1001",
+        "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus",
+        "notify-send", "Screen time warning", "5 minutes left",
+    ]
+
+
+def test_failed_notification_does_not_raise():
+    with patch("screenwarden.daemon.enforcer.pwd.getpwnam", side_effect=KeyError("jakob")):
+        Enforcer("jakob").send_desktop_notification("title", "body")
 
 
 def test_no_vlock_fallback_when_one_of_the_sessions_locked():
