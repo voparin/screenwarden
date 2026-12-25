@@ -89,6 +89,11 @@ main() {
     log "Updated. screenwarden is running."
   elif { : </dev/tty; } 2>/dev/null; then
     # stdin is this script when piped from curl, so ask on the terminal
+    # When piped, sudo starts this shell in the background of its terminal and
+    # brings it forward on the first read. That read has to come from the shell
+    # itself: a child process doing it would stay stopped.
+    local _
+    read -rp "[screenwarden] Press Enter to start the setup: " _ </dev/tty
     PATH="$VENV/bin:$PATH" "$VENV/bin/screenwarden" install </dev/tty
   else
     err "No terminal to ask for the settings. Finish with: sudo $BIN_DIR/screenwarden install"
