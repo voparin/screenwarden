@@ -6,6 +6,7 @@ import shutil
 import socket
 import subprocess
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 import yaml
@@ -49,6 +50,14 @@ users:
 """
 
 
+def _daemon_path() -> str:
+    # Same environment as this command, which may be a venv outside root's PATH
+    sibling = Path(sys.executable).with_name("screenwarden-daemon")
+    if sibling.exists():
+        return str(sibling)
+    return shutil.which("screenwarden-daemon") or "/usr/bin/screenwarden-daemon"
+
+
 def cmd_install(args):
     if os.geteuid() != 0:
         print("Error: 'screenwarden install' must be run as root (use sudo)", file=sys.stderr)
@@ -71,8 +80,7 @@ def cmd_install(args):
     CONFIG_FILE.chmod(0o600)
     print(f"Config written to {CONFIG_FILE}")
 
-    exec_path = shutil.which("screenwarden-daemon") or "/usr/bin/screenwarden-daemon"
-    SERVICE_FILE.write_text(SYSTEMD_UNIT.format(exec_path=exec_path))
+    SERVICE_FILE.write_text(SYSTEMD_UNIT.format(exec_path=_daemon_path()))
     subprocess.run(["systemctl", "daemon-reload"])
     subprocess.run(["systemctl", "enable", "--now", "screenwarden"])
     print("Service enabled and started.")
@@ -130,6 +138,7 @@ def cmd_register(args):
 
 def main():
     parser = argparse.ArgumentParser(prog="screenwarden")
+    parser.add_argument("--version", action="version", version=version("screenwarden"))
     sub = parser.add_subparsers(dest="command")
 
     sub.add_parser("install", help="Install and configure screenwarden")
