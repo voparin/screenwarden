@@ -49,9 +49,16 @@ def check_running():
 def main():
     # Fresh install, answering the prompts on a terminal while stdin is the pipe
     child = pexpect.spawn("bash", ["-c", PIPED], timeout=90, encoding="utf-8", logfile=sys.stdout)
+    # sudo discards input typed in the instant it switches the terminal to raw
+    # mode, which happens on the first read, so answer at a human pace
+    child.delaybeforesend = 1
     child.expect("Linux username: ")
     child.sendline("kid")
-    child.expect("password: ")
+    try:
+        child.expect("password: ", timeout=15)
+    except pexpect.TIMEOUT:
+        print(sh("ps -eo pid,ppid,pgid,tpgid,tty,stat,wchan:20,args | grep -v '\\]$' | tail -25"))
+        raise
     child.sendline("s3cret")
     child.expect(pexpect.EOF)
     child.close()
