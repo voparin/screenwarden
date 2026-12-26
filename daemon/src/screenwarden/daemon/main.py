@@ -27,6 +27,8 @@ CONFIG_PATH = "/etc/screenwarden/config.yaml"
 STATUS_PATH = "/run/screenwarden/status.json"
 TRAY_DIR = "/run/screenwarden/users"
 TICK_SECONDS = 30
+# How soon the screen locks again after the child unlocks it with their password
+RELOCK_SECONDS = 3
 
 
 def run():
@@ -87,6 +89,15 @@ def run():
 
     rebuild_trackers()
 
+    def enforce_locks():
+        # Again and again, not just when time runs out: the child can unlock
+        # the screen with their own password.
+        for username, tracker in trackers.items():
+            if tracker.state == TrackerState.LOCKED and detectors[username].is_active():
+                enforcers[username].enforce_lock(detectors[username])
+            else:
+                enforcers[username].lock_not_needed()
+
     running = True
     cloud_ok_at: float | None = None
 
@@ -101,6 +112,7 @@ def run():
     logger.info("screenwarden daemon started")
 
     while running:
+        tick_started = time.monotonic()
         try:
             config.load()
             rebuild_trackers()
@@ -116,12 +128,9 @@ def run():
                 tracker.tick(active=active, now=now, today=today)
 
                 if tracker.state != prev_state:
-                    _handle_state_change(tracker.state, prev_state, enforcer)
+                    _handle_state_change(tracker.state, prev_state, enforcer, tracker._config)
 
-                # Every tick, not just on the change: the child can unlock the
-                # screen with their own password.
-                if active and tracker.state == TrackerState.LOCKED:
-                    enforcer.lock_sessions(detector.get_session_ids())
+            enforce_locks()
 
             # Cloud sync — runs after local enforcement, never disrupts it
             if cloud:
@@ -172,7 +181,16 @@ def run():
         except Exception:
             logger.exception("Unhandled error in daemon loop")
 
-        time.sleep(TICK_SECONDS)
+        # A tick counts as TICK_SECONDS of use, so the work above is part of it
+        next_tick = tick_started + TICK_SECONDS
+        while running and (left := next_tick - time.monotonic()) > 0:
+            locked = any(t.state == TrackerState.LOCKED for t in trackers.values())
+            time.sleep(min(left, RELOCK_SECONDS) if locked else left)
+            if locked:
+                try:
+                    enforce_locks()
+                except Exception:
+                    logger.exception("Could not enforce the lock")
 
     db.close()
     logger.info("screenwarden daemon stopped")
@@ -247,20 +265,27 @@ def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date
             logger.warning("Could not write %s: %s", path, e)
 
 
+def _minutes(count: int) -> str:
+    return "1 minute" if count == 1 else f"{count} minutes"
+
+
 def _handle_state_change(
     new_state: TrackerState,
     prev_state: TrackerState,
     enforcer: Enforcer,
+    config: UserConfig,
 ):
+    grace = _minutes(config.grace_minutes)
     if new_state == TrackerState.WARNING:
         enforcer.send_desktop_notification(
             "Screen time warning",
-            "You have 5 minutes of screen time left today.",
+            f"Your screen time for today runs out in {_minutes(config.warning_minutes)}. "
+            f"The screen locks {f'{grace} after that' if config.grace_minutes else 'then'}.",
         )
     elif new_state == TrackerState.GRACE:
         enforcer.send_desktop_notification(
             "Screen time limit reached",
-            "Your screen will lock in 5 minutes.",
+            f"Your screen will lock in {grace}. Save your work.",
         )
     elif new_state == TrackerState.OK and prev_state in (TrackerState.WARNING, TrackerState.GRACE):
         enforcer.send_desktop_notification(

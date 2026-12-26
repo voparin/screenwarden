@@ -1,33 +1,11 @@
-from unittest.mock import patch, call
+import subprocess
+from unittest.mock import patch
+
 import pytest
+
+from screenwarden.daemon import enforcer as enforcer_module
 from screenwarden.daemon.enforcer import Enforcer
-
-
-def test_lock_sessions_uses_loginctl(tmp_path):
-    enforcer = Enforcer("jakob")
-    with patch("screenwarden.daemon.enforcer.subprocess.run") as mock_run:
-        mock_run.return_value.returncode = 0
-        enforcer.lock_sessions(["3"])
-        mock_run.assert_called_once_with(
-            ["loginctl", "lock-session", "3"],
-            capture_output=True,
-        )
-
-
-def test_lock_session_falls_back_to_vlock_on_failure():
-    enforcer = Enforcer("jakob")
-    with patch("screenwarden.daemon.enforcer.subprocess.run") as mock_run:
-        # loginctl fails (non-zero return), vlock succeeds
-        mock_run.side_effect = [
-            type("R", (), {"returncode": 1})(),
-            type("R", (), {"returncode": 0})(),
-        ]
-        enforcer.lock_sessions(["3"])
-        assert mock_run.call_count == 2
-        assert mock_run.call_args_list[1] == call(
-            ["su", "-", "jakob", "-c", "vlock"],
-            capture_output=True,
-        )
+from screenwarden.daemon.session import SessionDetector
 
 
 def test_notification_is_sent_as_the_user_on_their_session_bus():
@@ -52,14 +30,90 @@ def test_failed_notification_does_not_raise():
         Enforcer("jakob").send_desktop_notification("title", "body")
 
 
-def test_no_vlock_fallback_when_one_of_the_sessions_locked():
-    with patch("screenwarden.daemon.enforcer.subprocess.run") as mock_run:
-        mock_run.side_effect = [
-            type("R", (), {"returncode": 1})(),
-            type("R", (), {"returncode": 0})(),
-        ]
-        Enforcer("jakob").lock_sessions(["1", "2"])
-    assert [c.args[0] for c in mock_run.call_args_list] == [
-        ["loginctl", "lock-session", "1"],
-        ["loginctl", "lock-session", "2"],
-    ]
+@pytest.fixture
+def desktop(monkeypatch):
+    """A fake computer with one session of alex's, and a clock that sleeping moves."""
+    class Desktop:
+        obeys_lock = True
+        locked = False
+        groups = "alex"
+        time = 1000.0
+        commands = []
+        notes = []
+
+        def run(self, command, **kwargs):
+            out = ""
+            if command[:2] == ["loginctl", "list-sessions"]:
+                out = "SESSION UID USER SEAT TTY\n7 1001 alex seat0 tty2\n"
+            elif command[:2] == ["loginctl", "show-session"]:
+                out = f"Active=yes\nState=active\nClass=user\nLockedHint={'yes' if self.locked else 'no'}\n"
+            elif command[0] == "id":
+                out = self.groups
+            else:
+                self.commands.append(command[1:])
+                if command[1] == "lock-session":
+                    self.locked = self.obeys_lock
+            # Like the real loginctl, successful even if nothing locked
+            return subprocess.CompletedProcess(command, 0, stdout=out, stderr="")
+
+        def sleep(self, seconds):
+            self.time += seconds
+
+    d = Desktop()
+    d.commands, d.notes = [], []
+    monkeypatch.setattr(subprocess, "run", d.run)
+    monkeypatch.setattr(enforcer_module.time, "monotonic", lambda: d.time)
+    monkeypatch.setattr(enforcer_module.time, "sleep", d.sleep)
+    monkeypatch.setattr(Enforcer, "send_desktop_notification", lambda self, title, body: d.notes.append(body))
+    return d
+
+
+LOCK = ["lock-session", "7"]
+LOGOUT = ["terminate-session", "7"]
+
+
+def test_a_screen_that_locks_is_only_locked(desktop):
+    enforcer = Enforcer("alex")
+    for _ in range(5):
+        desktop.locked = False  # the child unlocks it
+        enforcer.enforce_lock(SessionDetector("alex"))
+        desktop.time += 30
+    assert desktop.commands == [LOCK] * 5
+    assert desktop.notes == []
+
+
+def test_logs_out_after_a_warning_when_the_screen_does_not_lock(desktop):
+    desktop.obeys_lock = False
+    enforcer = Enforcer("alex")
+    enforcer.enforce_lock(SessionDetector("alex"))
+    assert LOGOUT not in desktop.commands
+    assert desktop.notes == ["You will be logged out in 30 seconds. Save your work now."]
+    desktop.time += 10
+    enforcer.enforce_lock(SessionDetector("alex"))
+    assert LOGOUT not in desktop.commands
+    desktop.time += 20
+    enforcer.enforce_lock(SessionDetector("alex"))
+    assert desktop.commands[-1] == LOGOUT
+    assert len(desktop.notes) == 1
+
+
+def test_an_admin_is_never_logged_out(desktop):
+    desktop.obeys_lock = False
+    desktop.groups = "parent adm sudo"
+    enforcer = Enforcer("alex")
+    for _ in range(4):
+        enforcer.enforce_lock(SessionDetector("alex"))
+        desktop.time += 30
+    assert LOGOUT not in desktop.commands
+    assert desktop.notes == []
+
+
+def test_every_failure_gets_its_own_warning(desktop):
+    desktop.obeys_lock = False
+    enforcer = Enforcer("alex")
+    enforcer.enforce_lock(SessionDetector("alex"))
+    enforcer.lock_not_needed()  # locked after all, just slowly
+    desktop.time += 600
+    enforcer.enforce_lock(SessionDetector("alex"))
+    assert LOGOUT not in desktop.commands
+    assert len(desktop.notes) == 2
