@@ -124,6 +124,7 @@ choose_child() {
 
 main() {
   [[ "$(id -u)" -eq 0 ]] || err "This script must be run as root. Use: sudo bash"
+  [[ ! -f "$PACKAGE" ]] || PACKAGE="$(realpath "$PACKAGE")"
   # Python looks for modules in the current directory first, which may be one
   # where the child can put files
   cd /

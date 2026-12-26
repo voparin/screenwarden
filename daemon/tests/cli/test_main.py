@@ -246,3 +246,11 @@ def test_says_what_it_is_waiting_for(tmp_path, monkeypatch, capsys):
     cli.STATUS_FILE.write_text('{"updated_at": 1, "cloud_ok_at": null, "users": {}}')
     assert cli._wait_for_status(0, paired=True)["updated_at"] == 1
     assert "server, which may be waking up (10 of" in capsys.readouterr().out
+
+
+def test_no_system_python_only_means_no_icon(desktops, capsys, monkeypatch):
+    def run(command, **kwargs):
+        raise FileNotFoundError(command[0])
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    cli._start_trays(["alex"])
+    assert "packages are missing" in capsys.readouterr().out

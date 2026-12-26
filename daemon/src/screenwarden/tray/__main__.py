@@ -6,6 +6,7 @@ bindings, so nothing here may import the rest of the package's dependencies.
 import fcntl
 import os
 import pwd
+import shutil
 import signal
 import subprocess
 import sys
@@ -27,6 +28,15 @@ ICONS = Path(__file__).resolve().parent / "icons"
 REFRESH_SECONDS = 10
 # The top bar misses a label that is set while the icon is still being added
 LABEL_AGAIN_MS = (1500, 5000)
+
+
+def open_page(url: str):
+    command = ["xdg-open", url]
+    if shutil.which("systemd-run"):
+        # In a scope of its own: a browser started here must not end with the icon,
+        # nor keep the icon's unit from starting again
+        command = ["systemd-run", "--user", "--scope", "--quiet", "--collect", *command]
+    subprocess.Popen(command)
 
 
 class Tray:
@@ -74,7 +84,7 @@ class Tray:
         if view.parent_page:
             menu.append(Gtk.SeparatorMenuItem())
             item = Gtk.MenuItem(label="Szülői oldal megnyitása")
-            item.connect("activate", lambda _: subprocess.Popen(["xdg-open", view.parent_page]))
+            item.connect("activate", lambda _: open_page(view.parent_page))
             menu.append(item)
         menu.show_all()
         return menu
@@ -82,7 +92,13 @@ class Tray:
 
 def only_one():
     """Keeps a second icon away. Returns the lock, held until this process ends."""
-    lock = open(Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "screenwarden-tray.lock", "w")
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime_dir:
+        return None  # nowhere private to keep it; two icons are better than none
+    try:
+        lock = open(Path(runtime_dir) / "screenwarden-tray.lock", "w")
+    except OSError:
+        return None
     # After a quick logout and login the previous one may still be stopping
     for _ in range(15):
         try:
