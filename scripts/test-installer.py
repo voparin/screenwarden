@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """End-to-end test of get-screenwarden.sh. For throwaway machines only (CI):
-installs, updates and removes screenwarden system-wide, and adds two users.
+installs, updates and removes screenwarden system-wide, and adds users.
 
 Usage: test-installer.py <wheel>   (needs pexpect, sudo and systemd)
 """
@@ -80,6 +80,7 @@ def uninstall():
 
 def main():
     sh("sudo useradd -m -s /bin/bash kid")
+    sh("sudo useradd -m -s /bin/bash -G sudo mum")
     # Makes the runner look like a desktop computer
     sh("sudo apt-get update -qq && sudo apt-get install -y -qq xvfb dbus-x11 >/dev/null")
     sh("sudo mkdir -p /usr/share/xsessions /etc/xdg/autostart && sudo touch /usr/share/xsessions/test.desktop")
@@ -98,11 +99,11 @@ def main():
     tray = entry.split("Exec=")[1].splitlines()[0]
     sh("sudo useradd -m -s /bin/bash guest")
     seen = {user: sh(f"sudo -H -u {user} xvfb-run -a dbus-run-session -- {tray} --check")
-            for user in ("kid", "guest", "runner")}
+            for user in ("kid", "guest", "mum")}
     sh("sudo userdel -r guest", check=False)
     assert "Mára maradt: 2 óra 0 perc" in seen["kid"] and "parent_page=None" in seen["kid"]
     assert seen["guest"].strip().splitlines()[-1] == "None"
-    assert "'kid'" in seen["runner"] and API in seen["runner"]
+    assert "'kid'" in seen["mum"] and API in seen["mum"]
 
     # Update keeps the settings
     config = sh(f"sudo cat {CONFIG}")
