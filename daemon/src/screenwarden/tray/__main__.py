@@ -37,7 +37,7 @@ class Tray:
         self._indicator.set_menu(self._menu(View("ok", "")))
 
     def refresh(self) -> bool:
-        view = build_view(read_statuses(self._dir), self._me)
+        view = build_view(read_statuses(self._dir, self._me), self._me)
         # Rebuilding the menu would close it while someone reads it
         if view != self._shown:
             self._shown = view

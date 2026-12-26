@@ -105,6 +105,11 @@ def main():
     assert seen["guest"].strip().splitlines()[-1] == "None"
     assert "'kid'" in seen["mum"] and API in seen["mum"]
 
+    # The child cannot forge what the icons show, nor see the admin's copy
+    files = "/run/screenwarden/users/kid.json /run/screenwarden/users/admin/kid.json"
+    assert sh(f"sudo stat -c '%U:%G %a' {files}").split("\n")[:2] == ["root:kid 640", "root:sudo 640"]
+    assert subprocess.run(f"sudo -u kid cat {files.split()[1]}", shell=True, stderr=subprocess.DEVNULL).returncode != 0
+
     # Update keeps the settings
     config = sh(f"sudo cat {CONFIG}")
     assert "Done." in sh(piped())

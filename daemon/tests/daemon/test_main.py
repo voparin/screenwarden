@@ -15,6 +15,7 @@ LIMITS = {"daily_limit_minutes": 30, "warning_minutes": 5, "grace_minutes": 5}
 @pytest.fixture(autouse=True)
 def tray_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(daemon_main, "TRAY_DIR", str(tmp_path / "tray"))
+    monkeypatch.setattr(daemon_main, "CLOUD_LIMITS_PATH", str(tmp_path / "cloud-limits.json"))
     return tmp_path / "tray"
 
 
@@ -125,8 +126,8 @@ def test_locks_again_within_seconds_until_extra_time_is_granted(tmp_path):
     ):
         daemon_main.run()
 
-    # One minute is used up at the second tick, at 30 s; the grant counts from 90 s
-    assert sorted(set(locks)) == [30, 33, 36, 39, 42, 45, 75, 78, 81, 84, 87, 90]
+    # One minute is used up at the second tick, at 30 s; the grant comes at 90 s
+    assert sorted(set(locks)) == list(range(30, 90, 3))
 
 
 @pytest.mark.parametrize("state, limits, text", [
@@ -141,25 +142,82 @@ def test_notifications_say_the_configured_times(state, limits, text):
     assert enforcer.send_desktop_notification.call_args.args[1] == text
 
 
-def test_tray_file_is_only_for_the_child_and_admins(tmp_path, tray_dir, monkeypatch):
+def test_tray_files_belong_to_root_and_only_groups_can_read(tmp_path, tray_dir, monkeypatch):
     tray_dir.mkdir()
     (tray_dir / "former.json").write_text("{}")
     db = daemon_main.Database(str(tmp_path / "usage.db"))
     db.init_schema()
     today = datetime.now().date()
-    tracker = Tracker("alex", db, daemon_main.UserConfig(60, 5, 5))
+    tracker = Tracker("alex", db, UserConfig(60, 5, 5))
     db.add_usage_seconds("alex", today, 600)
     owners = []
-    monkeypatch.setattr(daemon_main.pwd, "getpwnam", lambda name: type("U", (), {"pw_uid": 1001}))
+    monkeypatch.setattr(daemon_main.pwd, "getpwnam", lambda name: type("U", (), {"pw_gid": 1001}))
     monkeypatch.setattr(daemon_main, "_admin_gid", lambda: 27)
-    monkeypatch.setattr(daemon_main.os, "chown", lambda path, uid, gid: owners.append((uid, gid)))
+    monkeypatch.setattr(daemon_main.os, "fchown", lambda fd, uid, gid: owners.append((uid, gid)))
 
     daemon_main._write_tray_statuses({"alex": tracker}, db, today, "https://parents")
 
-    assert [p.name for p in tray_dir.iterdir()] == ["alex.json"]
-    assert owners == [(1001, 27)]
-    assert (tray_dir / "alex.json").stat().st_mode & 0o777 == 0o440
-    status = json.loads((tray_dir / "alex.json").read_text())
+    child, admin = tray_dir / "alex.json", tray_dir / "admin" / "alex.json"
+    assert sorted(tray_dir.rglob("*.json")) == [admin, child]
+    assert owners == [(-1, 1001), (-1, 27)]
+    assert {p.stat().st_mode & 0o777 for p in (child, admin)} == {0o640}
+    status = json.loads(child.read_text())
     assert status["remaining_seconds"] == 3000
     assert status["until_lock_seconds"] == 3300
+    assert "parent_page" not in status
+    assert json.loads(admin.read_text())["parent_page"] == "https://parents"
     db.close()
+
+
+def test_cloud_limit_survives_a_restart_without_network(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "cloud: {device_token: token}\n"
+        "users: {jakob: {daily_limit_minutes: 120, warning_minutes: 5, grace_minutes: 5}}\n"
+    )
+
+    def run_once(result):
+        with (
+            patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
+            patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+            patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
+            patch.object(daemon_main.uvicorn, "run"),
+            patch.object(daemon_main.signal, "signal"),
+            FakeTime(end=30).patch(),
+            patch.object(daemon_main.SessionDetector, "is_active", return_value=False),
+            patch.object(daemon_main.CloudSync, "sync", return_value=result),
+            pytest.raises(StopLoop),
+        ):
+            daemon_main.run()
+        return json.loads((tmp_path / "status.json").read_text())["users"]["jakob"]["daily_limit_minutes"]
+
+    assert run_once(SyncResult(ok=True, config={"jakob": LIMITS})) == 30
+    assert run_once(SyncResult()) == 30
+
+
+def test_extra_time_from_the_cloud_counts_at_once(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "cloud: {device_token: token}\n"
+        "users: {jakob: {daily_limit_minutes: 1, warning_minutes: 0, grace_minutes: 0}}\n"
+    )
+    grant = SyncResult(ok=True, commands=[
+        {"type": "grant", "username": "jakob", "payload": {"extra_seconds": 600}}])
+    locks = []
+    clock = FakeTime(end=85)
+    with (
+        patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
+        patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+        patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
+        patch.object(daemon_main.uvicorn, "run"),
+        patch.object(daemon_main.signal, "signal"),
+        clock.patch(),
+        patch.object(daemon_main.SessionDetector, "is_active", return_value=True),
+        patch.object(daemon_main.CloudSync, "sync", side_effect=[SyncResult(), SyncResult(), grant]),
+        patch.object(daemon_main.Enforcer, "send_desktop_notification"),
+        patch.object(daemon_main.Enforcer, "enforce_lock", lambda self, detector: locks.append(clock.now)),
+        pytest.raises(StopLoop),
+    ):
+        daemon_main.run()
+    # Time is up at 30 s, the grant arrives with the sync at 60 s
+    assert max(locks) == 60

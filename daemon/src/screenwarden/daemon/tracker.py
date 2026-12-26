@@ -27,6 +27,10 @@ class Tracker:
         if active:
             self._db.add_usage_seconds(self._username, today, TICK_INTERVAL_SECONDS)
 
+        self.refresh(today)
+
+    def refresh(self, today: date):
+        """Works out the state from today's numbers, without counting any use."""
         self._apply_pending_grants()
         used = self._db.get_usage_today(self._username, today)
         effective_limit = (

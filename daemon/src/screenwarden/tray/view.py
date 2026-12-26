@@ -16,14 +16,17 @@ class View:
     parent_page: str | None = None
 
 
-def read_statuses(directory: Path) -> dict[str, dict]:
-    """The people this user may see: a child only their own, an admin everyone."""
+def read_statuses(directory: Path, me: str) -> dict[str, dict]:
+    """The people this user may see: an admin everyone, a child only themselves.
+
+    The daemon's file permissions decide it. A child's file has no parent page.
+    """
     statuses = {}
     try:
-        files = sorted(directory.glob("*.json"))
+        files = sorted((directory / "admin").glob("*.json"))
     except OSError:
-        return {}
-    for path in files:
+        files = []
+    for path in [*files, directory / f"{me}.json"]:
         try:
             statuses[path.stem] = json.loads(path.read_text())
         except (OSError, ValueError):

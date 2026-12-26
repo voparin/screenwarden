@@ -36,6 +36,8 @@ def desktop(monkeypatch):
     class Desktop:
         obeys_lock = True
         locked = False
+        active = True
+        kind = "Type=wayland\nDesktop=ubuntu\nTTY=tty2"
         groups = "alex"
         time = 1000.0
         commands = []
@@ -46,7 +48,8 @@ def desktop(monkeypatch):
             if command[:2] == ["loginctl", "list-sessions"]:
                 out = "SESSION UID USER SEAT TTY\n7 1001 alex seat0 tty2\n"
             elif command[:2] == ["loginctl", "show-session"]:
-                out = f"Active=yes\nState=active\nClass=user\nLockedHint={'yes' if self.locked else 'no'}\n"
+                out = (f"Active={'yes' if self.active else 'no'}\nState=active\nClass=user\n"
+                       f"LockedHint={'yes' if self.locked else 'no'}\n{self.kind}\n")
             elif command[0] == "id":
                 out = self.groups
             else:
@@ -108,12 +111,53 @@ def test_an_admin_is_never_logged_out(desktop):
     assert desktop.notes == []
 
 
-def test_every_failure_gets_its_own_warning(desktop):
+def test_the_warning_comes_again_after_extra_time_or_a_long_absence(desktop):
     desktop.obeys_lock = False
     enforcer = Enforcer("alex")
     enforcer.enforce_lock(SessionDetector("alex"))
-    enforcer.lock_not_needed()  # locked after all, just slowly
+    enforcer.lock_not_needed()
+    desktop.time += 60
+    enforcer.enforce_lock(SessionDetector("alex"))
+    assert len(desktop.notes) == 2
     desktop.time += 600
     enforcer.enforce_lock(SessionDetector("alex"))
+    assert len(desktop.notes) == 3
     assert LOGOUT not in desktop.commands
-    assert len(desktop.notes) == 2
+
+
+def test_a_moment_on_another_console_does_not_restart_the_countdown(desktop):
+    desktop.obeys_lock = False
+    enforcer = Enforcer("alex")
+    enforcer.enforce_lock(SessionDetector("alex"))
+    desktop.time += 25
+    desktop.active = False
+    enforcer.enforce_lock(SessionDetector("alex"))
+    desktop.time += 5
+    desktop.active = True
+    enforcer.enforce_lock(SessionDetector("alex"))
+    assert desktop.commands[-1] == LOGOUT
+
+
+def test_no_logout_on_a_desktop_that_does_not_report_locking(desktop):
+    desktop.obeys_lock = False
+    desktop.kind = "Type=x11\nDesktop=i3\nTTY="
+    enforcer = Enforcer("alex")
+    for _ in range(4):
+        enforcer.enforce_lock(SessionDetector("alex"))
+        desktop.time += 30
+    assert LOGOUT not in desktop.commands
+    assert desktop.notes == []
+
+
+def test_a_text_console_is_warned_on_the_console(desktop, monkeypatch):
+    desktop.obeys_lock = False
+    desktop.kind = "Type=tty\nDesktop=\nTTY=tty3"
+    written = []
+    monkeypatch.setattr(Enforcer, "_write_to_terminal", staticmethod(lambda device, text: written.append((device, text))))
+    enforcer = Enforcer("alex")
+    enforcer.enforce_lock(SessionDetector("alex"))
+    assert written[0][0] == "/dev/tty3"
+    assert "logged out in 30 seconds" in written[0][1]
+    desktop.time += 30
+    enforcer.enforce_lock(SessionDetector("alex"))
+    assert desktop.commands[-1] == LOGOUT

@@ -6,6 +6,7 @@ import pwd
 import signal
 import threading
 import time
+from dataclasses import asdict
 from datetime import datetime, date
 from pathlib import Path
 
@@ -26,6 +27,7 @@ DB_PATH = "/var/lib/screenwarden/usage.db"
 CONFIG_PATH = "/etc/screenwarden/config.yaml"
 STATUS_PATH = "/run/screenwarden/status.json"
 TRAY_DIR = "/run/screenwarden/users"
+CLOUD_LIMITS_PATH = "/var/lib/screenwarden/cloud-limits.json"
 TICK_SECONDS = 30
 # How soon the screen locks again after the child unlocks it with their password
 RELOCK_SECONDS = 3
@@ -72,8 +74,10 @@ def run():
     enforcers: dict[str, Enforcer] = {}
 
     # Limits set from the cloud. They win over the config file, which is
-    # re-read on every tick, and last until the daemon restarts.
-    cloud_users: dict[str, UserConfig] = {}
+    # re-read on every tick, and are kept on disk: a restart without a network
+    # must not bring the config file's limits back.
+    cloud_users: dict[str, UserConfig] = _load_cloud_limits() if cloud else {}
+    saved_cloud_users = dict(cloud_users)
 
     def rebuild_trackers():
         for username, user_cfg in cloud_users.items():
@@ -93,10 +97,18 @@ def run():
         # Again and again, not just when time runs out: the child can unlock
         # the screen with their own password.
         for username, tracker in trackers.items():
-            if tracker.state == TrackerState.LOCKED and detectors[username].is_active():
+            if tracker.state == TrackerState.LOCKED:
                 enforcers[username].enforce_lock(detectors[username])
             else:
                 enforcers[username].lock_not_needed()
+
+    def refresh_states():
+        # Extra time or a new limit counts at once, not from the next tick
+        for username, tracker in trackers.items():
+            prev_state = tracker.state
+            tracker.refresh(date.today())
+            if tracker.state != prev_state:
+                _handle_state_change(tracker.state, prev_state, enforcers[username], tracker._config)
 
     running = True
     cloud_ok_at: float | None = None
@@ -175,6 +187,11 @@ def run():
                 except Exception:
                     logger.exception("Unexpected error in cloud sync — continuing with local config")
 
+                if cloud_users != saved_cloud_users:
+                    _save_cloud_limits(cloud_users)
+                    saved_cloud_users = dict(cloud_users)
+                refresh_states()
+
             _write_status(trackers, db, today, cloud_ok_at)
             _write_tray_statuses(trackers, db, today, config.cloud.api_url if cloud else None)
 
@@ -188,6 +205,7 @@ def run():
             time.sleep(min(left, RELOCK_SECONDS) if locked else left)
             if locked:
                 try:
+                    refresh_states()
                     enforce_locks()
                 except Exception:
                     logger.exception("Could not enforce the lock")
@@ -213,12 +231,40 @@ def _write_status(trackers: dict[str, Tracker], db: Database, today: date, cloud
     path = Path(STATUS_PATH)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(f"{path}.new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(status, f)
-        os.replace(f"{path}.new", path)
+        _write_json(path, status)
     except OSError as e:
         logger.warning("Could not write %s: %s", path, e)
+
+
+def _load_cloud_limits() -> dict[str, UserConfig]:
+    try:
+        with open(CLOUD_LIMITS_PATH) as f:
+            return {username: UserConfig(**limits) for username, limits in json.load(f).items()}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        logger.warning("Could not read %s: %s", CLOUD_LIMITS_PATH, e)
+        return {}
+
+
+def _save_cloud_limits(users: dict[str, UserConfig]):
+    try:
+        _write_json(Path(CLOUD_LIMITS_PATH), {name: asdict(limits) for name, limits in users.items()})
+    except OSError as e:
+        logger.warning("Could not write %s: %s", CLOUD_LIMITS_PATH, e)
+
+
+def _write_json(path: Path, data: dict, reader_gid: int | None = None):
+    """Replaces the file in one step. Only root can write it; a group may read it."""
+    new = path.with_name(path.name + ".new")
+    fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f)
+        if reader_gid is not None:
+            # The child must not own it: an owner can make a file writable
+            os.fchown(f.fileno(), -1, reader_gid)
+            os.fchmod(f.fileno(), 0o640)
+    os.replace(new, path)
 
 
 def _admin_gid() -> int:
@@ -231,15 +277,17 @@ def _admin_gid() -> int:
 
 
 def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date, parent_page: str | None):
-    """One file per child for the tray icon, readable by that child and by admins only."""
-    directory = Path(TRAY_DIR)
+    """What the tray icon shows: one file per child for them, one more for admins."""
+    for_child = Path(TRAY_DIR)
+    for_admins = for_child / "admin"
     try:
-        directory.mkdir(parents=True, exist_ok=True)
-        for old in directory.iterdir():
-            if old.stem not in trackers:
-                old.unlink()
+        for_admins.mkdir(parents=True, exist_ok=True)
+        for directory in (for_child, for_admins):
+            for old in directory.glob("*.json"):
+                if old.stem not in trackers:
+                    old.unlink()
     except OSError as e:
-        logger.warning("Could not prepare %s: %s", directory, e)
+        logger.warning("Could not prepare %s: %s", for_child, e)
         return
     for username, tracker in trackers.items():
         used = db.get_usage_today(username, today)
@@ -250,19 +298,12 @@ def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date
             "used_seconds": used,
             "remaining_seconds": max(0, limit - used),
             "until_lock_seconds": max(0, limit + tracker._config.grace_seconds - used),
-            "parent_page": parent_page,
         }
-        path = directory / f"{username}.json"
-        new = directory / f"{username}.new"
         try:
-            fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
-                json.dump(status, f)
-            os.chown(new, pwd.getpwnam(username).pw_uid, _admin_gid())
-            os.chmod(new, 0o440)
-            os.replace(new, path)
+            _write_json(for_child / f"{username}.json", status, pwd.getpwnam(username).pw_gid)
+            _write_json(for_admins / f"{username}.json", {**status, "parent_page": parent_page}, _admin_gid())
         except (OSError, KeyError) as e:
-            logger.warning("Could not write %s: %s", path, e)
+            logger.warning("Could not write the tray status of %s: %s", username, e)
 
 
 def _minutes(count: int) -> str:

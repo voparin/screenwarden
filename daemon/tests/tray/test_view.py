@@ -39,13 +39,17 @@ def test_says_when_the_service_stopped():
 
 
 def test_nothing_for_uninvolved_users(tmp_path):
-    assert build_view(read_statuses(tmp_path / "missing"), "guest") is None
+    assert build_view(read_statuses(tmp_path / "missing", "guest"), "guest") is None
 
 
-def test_skips_files_it_cannot_read(tmp_path):
+def test_reads_what_the_user_may_see(tmp_path):
+    (tmp_path / "admin").mkdir()
     (tmp_path / "alex.json").write_text(json.dumps(status()))
-    (tmp_path / "bea.json").write_text("half a fi")
-    assert list(read_statuses(tmp_path)) == ["alex"]
+    assert list(read_statuses(tmp_path, "alex")) == ["alex"]
+    assert read_statuses(tmp_path, "bea") == {}
+    (tmp_path / "admin" / "alex.json").write_text(json.dumps(status()))
+    (tmp_path / "admin" / "bea.json").write_text("half a fi")
+    assert list(read_statuses(tmp_path, "mum")) == ["alex"]
 
 
 def test_duration():
