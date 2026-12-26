@@ -22,7 +22,8 @@ android {
             }
         }
     }
-    buildTypes { release { signingConfig signingConfigs.release } }
+    // Without the key (pull requests) the release build is left unsigned
+    buildTypes { release { signingConfig System.getenv("ANDROID_KEYSTORE") ? signingConfigs.release : null } }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_11
         targetCompatibility JavaVersion.VERSION_11

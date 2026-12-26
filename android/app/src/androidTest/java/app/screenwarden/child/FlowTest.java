@@ -60,8 +60,17 @@ public class FlowTest {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
             find("Párosítás");
             screenshot("1-setup");
-            device.findObjects(By.clazz("android.widget.EditText")).get(0).setText("Teszt");
-            device.findObjects(By.clazz("android.widget.EditText")).get(1).setText("sw-abc123");
+            find("3. Eszközkezelő").click();
+            assertNotNull("No device admin screen", device.wait(Until.findObject(
+                    By.textStartsWith("Így a ScreenWardent")), 10_000));
+            screenshot("1b-admin");
+            device.pressBack();
+            find("Párosítás");
+            // Both at once: the keyboard covers the second one after typing in the first
+            java.util.List<UiObject2> fields = device.findObjects(By.clazz("android.widget.EditText"));
+            assertEquals(2, fields.size());
+            fields.get(1).setText("sw-abc123");
+            fields.get(0).setText("Teszt");
             if (!device.hasObject(By.text(java.util.regex.Pattern.compile("(?i)Párosítás indítása")))) device.pressBack();
             device.wait(Until.findObject(By.text(java.util.regex.Pattern.compile("(?i)Párosítás indítása"))), 5000).click();
             find("Szia, Teszt!");

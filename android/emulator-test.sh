@@ -6,7 +6,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk || exit 1
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk || exit 1
 adb shell am instrument -w app.screenwarden.child.test/androidx.test.runner.AndroidJUnitRunner | tee out/result.txt
 adb logcat -d > out/logcat.txt
-for s in 1-setup 2-paired 3-locked 4-dialer; do
+for s in 1-setup 1b-admin 2-paired 3-locked 4-dialer; do
   adb pull "/data/local/tmp/$s.png" out/ || true
 done
 # am instrument exits with 0 even when tests fail
