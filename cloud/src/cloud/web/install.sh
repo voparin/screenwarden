@@ -124,7 +124,11 @@ choose_child() {
 
 main() {
   [[ "$(id -u)" -eq 0 ]] || err "This script must be run as root. Use: sudo bash"
-  [[ ! -f "$PACKAGE" ]] || PACKAGE="$(realpath "$PACKAGE")"
+  # Only a path given on purpose: a file here that happens to have the package's
+  # name must not replace it
+  if [[ -n "${SCREENWARDEN_PACKAGE:-}" && -f "$PACKAGE" ]]; then
+    PACKAGE="$(realpath "$PACKAGE")"
+  fi
   # Python looks for modules in the current directory first, which may be one
   # where the child can put files
   cd /
