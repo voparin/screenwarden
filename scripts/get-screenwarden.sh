@@ -17,6 +17,8 @@ VENV=/opt/screenwarden
 BIN_DIR=/usr/local/bin
 CONFIG=/etc/screenwarden/config.yaml
 UNIT=/etc/systemd/system/screenwarden.service
+# Other package managers may be busy, such as Ubuntu's automatic updates
+APT_OPTIONS=(-q -o DPkg::Lock::Timeout=120)
 # What pip installs; can point to a local wheel for testing
 PACKAGE="${SCREENWARDEN_PACKAGE:-screenwarden}"
 
@@ -35,6 +37,7 @@ remove_system_package() {
 uninstall() {
   log "Uninstalling screenwarden..."
   systemctl disable --now screenwarden 2>/dev/null || true
+  pkill -f "^/usr/bin/python3 -I $VENV/lib/.*/tray/__main__\.py" || true
   remove_system_package
 
   local name
@@ -59,17 +62,19 @@ check_python() {
   if ! python3 -c 'import ensurepip' &>/dev/null; then
     command -v apt-get &>/dev/null || err "Python's venv module is missing. Install it first."
     log "Installing python3-venv..."
-    apt-get update -qq
-    apt-get install -y python3-venv
+    apt-get "${APT_OPTIONS[@]}" update </dev/null
+    apt-get "${APT_OPTIONS[@]}" install -y python3-venv </dev/null
   fi
 }
 
 install_package() {
   # Also rebuilds a venv broken by a distro upgrade that replaced Python
   if ! "$VENV/bin/python" -m pip --version &>/dev/null; then
+    log "Creating $VENV..."
     python3 -m venv --clear "$VENV"
   fi
-  "$VENV/bin/python" -m pip install --quiet --upgrade "$PACKAGE"
+  log "Downloading screenwarden..."
+  "$VENV/bin/python" -m pip install --disable-pip-version-check --upgrade "$PACKAGE"
   remove_system_package
   mkdir -p "$BIN_DIR"
   ln -sf "$VENV/bin/screenwarden" "$VENV/bin/screenwarden-daemon" "$BIN_DIR/"
@@ -83,10 +88,10 @@ install_tray_packages() {
   compgen -G "/usr/share/xsessions/*" >/dev/null || compgen -G "/usr/share/wayland-sessions/*" >/dev/null || return 0
   /usr/bin/python3 -c 'import gi; gi.require_version("AyatanaAppIndicator3", "0.1")' &>/dev/null && return 0
   if command -v apt-get &>/dev/null; then
-    log "Installing what the tray icon needs..."
-    apt-get update -qq </dev/null || true
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-      python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 </dev/null >/dev/null && return 0
+    log "Installing what the tray icon needs. This can take a minute or two..."
+    apt-get "${APT_OPTIONS[@]}" update </dev/null || true
+    DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTIONS[@]}" install -y --no-install-recommends \
+      python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 </dev/null && return 0
   fi
   log "No tray icon: could not install it here. Everything else works without it."
 }
@@ -119,6 +124,14 @@ choose_child() {
 
 main() {
   [[ "$(id -u)" -eq 0 ]] || err "This script must be run as root. Use: sudo bash"
+  # Only a path given on purpose: a file here that happens to have the package's
+  # name must not replace it
+  if [[ -n "${SCREENWARDEN_PACKAGE:-}" && -f "$PACKAGE" ]]; then
+    PACKAGE="$(realpath "$PACKAGE")"
+  fi
+  # Python looks for modules in the current directory first, which may be one
+  # where the child can put files
+  cd /
   local code="${1:-}"
   if [[ "$code" == "--uninstall" ]]; then
     uninstall
@@ -126,6 +139,7 @@ main() {
   fi
   [[ -z "$code" || "$code" =~ ^SW-[A-Z0-9]+$ ]] || err "'$code' is not a pairing code. It looks like SW-ABC123."
 
+  log "Checking Python..."
   check_python
   install_package
   install_tray_packages
