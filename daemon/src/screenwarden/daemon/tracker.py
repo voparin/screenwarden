@@ -22,17 +22,24 @@ class Tracker:
         self._db = db
         self._config = config
         self.state = TrackerState.OK
+        self.seconds_left = 0
 
     def tick(self, active: bool, now: datetime, today: date):
         if active:
             self._db.add_usage_seconds(self._username, today, TICK_INTERVAL_SECONDS)
 
+        self.refresh(today)
+
+    def refresh(self, today: date):
+        """Works out the state from today's numbers, without counting any use."""
         self._apply_pending_grants()
         used = self._db.get_usage_today(self._username, today)
         effective_limit = (
             self._config.daily_limit_seconds
             + self._db.get_granted_seconds(self._username, today)
         )
+
+        self.seconds_left = effective_limit - used
 
         # Derived from today's numbers only, so a new day, a grant or a raised
         # limit always leaves LOCKED and the next lockout fires again.

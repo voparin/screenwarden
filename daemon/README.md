@@ -21,3 +21,9 @@ use `--uninstall` in place of the code.
 Limits and extra time are set on the parent page. To use screenwarden without it, install
 without a code and run `sudo screenwarden dashboard on`: it asks for a password and opens a
 local dashboard at `http://<child-machine-ip>:8080`.
+
+## Tray icon
+
+On Ubuntu the time left shows in the top bar from the next login: the child sees their own,
+an admin sees every child's with a link to the parent page. It only shows; closing it does
+not lift the limit. GNOME on other distros needs the AppIndicator extension for it.

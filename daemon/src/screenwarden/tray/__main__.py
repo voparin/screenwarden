@@ -1,0 +1,81 @@
+"""The tray icon. Only shows; closing it changes nothing about the limits.
+
+Runs in the desktop session with the system's Python, which has the GTK
+bindings, so nothing here may import the rest of the package's dependencies.
+"""
+import os
+import pwd
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from view import View, build_view, read_statuses  # noqa: E402
+
+import gi  # noqa: E402
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("AyatanaAppIndicator3", "0.1")
+from gi.repository import AyatanaAppIndicator3 as Indicator  # noqa: E402
+from gi.repository import GLib, Gtk  # noqa: E402
+
+STATUS_DIR = Path("/run/screenwarden/users")
+ICONS = Path(__file__).resolve().parent / "icons"
+REFRESH_SECONDS = 10
+
+
+class Tray:
+    def __init__(self, status_dir: Path):
+        self._dir = status_dir
+        self._me = pwd.getpwuid(os.getuid()).pw_name
+        self._shown: View | None = None
+        self._indicator = Indicator.Indicator.new(
+            "screenwarden", str(ICONS / "ok.svg"), Indicator.IndicatorCategory.APPLICATION_STATUS
+        )
+        self._indicator.set_title("ScreenWarden")
+        self._indicator.set_menu(self._menu(View("ok", "")))
+
+    def refresh(self) -> bool:
+        view = build_view(read_statuses(self._dir, self._me), self._me)
+        # Rebuilding the menu would close it while someone reads it
+        if view != self._shown:
+            self._shown = view
+            if view is None:
+                self._indicator.set_status(Indicator.IndicatorStatus.PASSIVE)
+            else:
+                self._indicator.set_icon_full(str(ICONS / f"{view.icon}.svg"), view.lines[0].strip())
+                self._indicator.set_label(view.label, "00:00")
+                self._indicator.set_menu(self._menu(view))
+                self._indicator.set_status(Indicator.IndicatorStatus.ACTIVE)
+        return True  # keeps the timer running
+
+    def _menu(self, view: View) -> Gtk.Menu:
+        menu = Gtk.Menu()
+        for line in view.lines:
+            item = Gtk.MenuItem(label=line)
+            item.set_sensitive(False)
+            menu.append(item)
+        if view.parent_page:
+            menu.append(Gtk.SeparatorMenuItem())
+            item = Gtk.MenuItem(label="Szülői oldal megnyitása")
+            item.connect("activate", lambda _: subprocess.Popen(["xdg-open", view.parent_page]))
+            menu.append(item)
+        menu.show_all()
+        return menu
+
+
+def main():
+    if not Gtk.init_check(None)[0]:
+        sys.exit("No desktop to show the icon on")
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    tray = Tray(Path(os.environ.get("SCREENWARDEN_STATUS_DIR", STATUS_DIR)))
+    tray.refresh()
+    if "--check" in sys.argv:  # for the installer's test
+        print(tray._shown)
+        return
+    GLib.timeout_add_seconds(REFRESH_SECONDS, tray.refresh)
+    Gtk.main()
+
+
+main()

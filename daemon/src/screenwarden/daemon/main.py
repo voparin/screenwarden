@@ -1,9 +1,12 @@
+import grp
 import json
 import logging
 import os
+import pwd
 import signal
 import threading
 import time
+from dataclasses import asdict
 from datetime import datetime, date
 from pathlib import Path
 
@@ -23,7 +26,11 @@ logger = logging.getLogger(__name__)
 DB_PATH = "/var/lib/screenwarden/usage.db"
 CONFIG_PATH = "/etc/screenwarden/config.yaml"
 STATUS_PATH = "/run/screenwarden/status.json"
+TRAY_DIR = "/run/screenwarden/users"
+CLOUD_LIMITS_PATH = "/var/lib/screenwarden/cloud-limits.json"
 TICK_SECONDS = 30
+# How soon the screen locks again after the child unlocks it with their password
+RELOCK_SECONDS = 3
 
 
 def run():
@@ -67,8 +74,10 @@ def run():
     enforcers: dict[str, Enforcer] = {}
 
     # Limits set from the cloud. They win over the config file, which is
-    # re-read on every tick, and last until the daemon restarts.
-    cloud_users: dict[str, UserConfig] = {}
+    # re-read on every tick, and are kept on disk: a restart without a network
+    # must not bring the config file's limits back.
+    cloud_users: dict[str, UserConfig] = _load_cloud_limits() if cloud else {}
+    saved_cloud_users = dict(cloud_users)
 
     def rebuild_trackers():
         for username, user_cfg in cloud_users.items():
@@ -84,6 +93,23 @@ def run():
 
     rebuild_trackers()
 
+    def enforce_locks():
+        # Again and again, not just when time runs out: the child can unlock
+        # the screen with their own password.
+        for username, tracker in trackers.items():
+            if tracker.state == TrackerState.LOCKED:
+                enforcers[username].enforce_lock(detectors[username])
+            else:
+                enforcers[username].lock_not_needed()
+
+    def refresh_states():
+        # Extra time or a new limit counts at once, not from the next tick
+        for username, tracker in trackers.items():
+            prev_state = tracker.state
+            tracker.refresh(date.today())
+            if tracker.state != prev_state:
+                _handle_state_change(tracker.state, prev_state, enforcers[username], tracker)
+
     running = True
     cloud_ok_at: float | None = None
 
@@ -98,6 +124,7 @@ def run():
     logger.info("screenwarden daemon started")
 
     while running:
+        tick_started = time.monotonic()
         try:
             config.load()
             rebuild_trackers()
@@ -113,12 +140,9 @@ def run():
                 tracker.tick(active=active, now=now, today=today)
 
                 if tracker.state != prev_state:
-                    _handle_state_change(tracker.state, prev_state, enforcer)
+                    _handle_state_change(tracker.state, prev_state, enforcer, tracker)
 
-                # Every tick, not just on the change: the child can unlock the
-                # screen with their own password.
-                if active and tracker.state == TrackerState.LOCKED:
-                    enforcer.lock_sessions(detector.get_session_ids())
+            enforce_locks()
 
             # Cloud sync — runs after local enforcement, never disrupts it
             if cloud:
@@ -129,6 +153,9 @@ def run():
                     )
                     if result.ok:
                         cloud_ok_at = time.time()
+                    if result.revoked:
+                        # Back to the limits set on this computer
+                        cloud_users.clear()
                     for cmd in result.commands:
                         if cmd["type"] == "grant" and cmd["username"] in trackers:
                             db.add_time_grant(
@@ -163,12 +190,28 @@ def run():
                 except Exception:
                     logger.exception("Unexpected error in cloud sync — continuing with local config")
 
+                if cloud_users != saved_cloud_users:
+                    if _save_cloud_limits(cloud_users):
+                        saved_cloud_users = dict(cloud_users)
+                refresh_states()
+
             _write_status(trackers, db, today, cloud_ok_at)
+            _write_tray_statuses(trackers, db, today, config.cloud.api_url if cloud else None)
 
         except Exception:
             logger.exception("Unhandled error in daemon loop")
 
-        time.sleep(TICK_SECONDS)
+        # A tick counts as TICK_SECONDS of use, so the work above is part of it
+        next_tick = tick_started + TICK_SECONDS
+        while running and (left := next_tick - time.monotonic()) > 0:
+            locked = any(t.state == TrackerState.LOCKED for t in trackers.values())
+            time.sleep(min(left, RELOCK_SECONDS) if locked else left)
+            if locked:
+                try:
+                    refresh_states()
+                    enforce_locks()
+                except Exception:
+                    logger.exception("Could not enforce the lock")
 
     db.close()
     logger.info("screenwarden daemon stopped")
@@ -191,28 +234,113 @@ def _write_status(trackers: dict[str, Tracker], db: Database, today: date, cloud
     path = Path(STATUS_PATH)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(f"{path}.new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(status, f)
-        os.replace(f"{path}.new", path)
+        _write_json(path, status)
     except OSError as e:
         logger.warning("Could not write %s: %s", path, e)
+
+
+def _load_cloud_limits() -> dict[str, UserConfig]:
+    try:
+        with open(CLOUD_LIMITS_PATH) as f:
+            return {username: UserConfig(**limits) for username, limits in json.load(f).items()}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        logger.warning("Could not read %s: %s", CLOUD_LIMITS_PATH, e)
+        return {}
+
+
+def _save_cloud_limits(users: dict[str, UserConfig]) -> bool:
+    try:
+        _write_json(Path(CLOUD_LIMITS_PATH), {name: asdict(limits) for name, limits in users.items()})
+    except OSError as e:
+        logger.warning("Could not write %s: %s", CLOUD_LIMITS_PATH, e)
+        return False
+    return True
+
+
+def _write_json(path: Path, data: dict, reader_gid: int | None = None):
+    """Replaces the file in one step. Only root can write it; a group may read it."""
+    new = path.with_name(path.name + ".new")
+    fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f)
+        if reader_gid is not None:
+            # The child must not own it: an owner can make a file writable
+            os.fchown(f.fileno(), -1, reader_gid)
+            os.fchmod(f.fileno(), 0o640)
+    os.replace(new, path)
+
+
+def _admin_gid() -> int:
+    for name in ("sudo", "wheel"):
+        try:
+            return grp.getgrnam(name).gr_gid
+        except KeyError:
+            continue
+    return 0
+
+
+def _private_gid(username: str) -> int:
+    """The user's own group, or root's where accounts share one: then no tray icon for the child."""
+    user = pwd.getpwnam(username)
+    return user.pw_gid if grp.getgrgid(user.pw_gid).gr_name == username else 0
+
+
+def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date, parent_page: str | None):
+    """What the tray icon shows: one file per child for them, one more for admins."""
+    for_child = Path(TRAY_DIR)
+    for_admins = for_child / "admin"
+    try:
+        for_admins.mkdir(parents=True, exist_ok=True)
+        for directory in (for_child, for_admins):
+            for old in directory.glob("*.json"):
+                if old.stem not in trackers:
+                    old.unlink()
+    except OSError as e:
+        logger.warning("Could not prepare %s: %s", for_child, e)
+        return
+    for username, tracker in trackers.items():
+        used = db.get_usage_today(username, today)
+        limit = tracker._config.daily_limit_seconds + db.get_granted_seconds(username, today)
+        status = {
+            "updated_at": time.time(),
+            "state": tracker.state.name,
+            "used_seconds": used,
+            "remaining_seconds": max(0, limit - used),
+            "until_lock_seconds": max(0, limit + tracker._config.grace_seconds - used),
+        }
+        try:
+            _write_json(for_child / f"{username}.json", status, _private_gid(username))
+            _write_json(for_admins / f"{username}.json", {**status, "parent_page": parent_page}, _admin_gid())
+        except (OSError, KeyError) as e:
+            logger.warning("Could not write the tray status of %s: %s", username, e)
+
+
+def _minutes(seconds: int) -> str:
+    count = max(1, (seconds + 59) // 60)
+    return "1 minute" if count == 1 else f"{count} minutes"
 
 
 def _handle_state_change(
     new_state: TrackerState,
     prev_state: TrackerState,
     enforcer: Enforcer,
+    tracker: Tracker,
 ):
+    # What is really left, which is less than configured after a restart or a
+    # lowered limit
+    grace = tracker._config.grace_seconds
     if new_state == TrackerState.WARNING:
         enforcer.send_desktop_notification(
             "Screen time warning",
-            "You have 5 minutes of screen time left today.",
+            f"Your screen time for today runs out in {_minutes(tracker.seconds_left)}. "
+            f"The screen locks {f'{_minutes(grace)} after that' if grace else 'then'}.",
         )
     elif new_state == TrackerState.GRACE:
         enforcer.send_desktop_notification(
             "Screen time limit reached",
-            "Your screen will lock in 5 minutes.",
+            f"Your screen will lock in {_minutes(tracker.seconds_left + grace)}. Save your work.",
         )
     elif new_state == TrackerState.OK and prev_state in (TrackerState.WARNING, TrackerState.GRACE):
         enforcer.send_desktop_notification(

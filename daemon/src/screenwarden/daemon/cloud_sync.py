@@ -13,6 +13,8 @@ class SyncResult:
     commands: list = field(default_factory=list)
     config: dict = field(default_factory=dict)
     ok: bool = False
+    # The parent disconnected this computer
+    revoked: bool = False
 
 
 class CloudSync:
@@ -52,6 +54,9 @@ class CloudSync:
                     config=body.get("config", {}),
                     ok=True,
                 )
+        except HTTPError as e:
+            logger.warning("Cloud sync refused: HTTP %d", e.code)
+            return SyncResult(revoked=e.code == 401)
         except (URLError, OSError, TimeoutError) as e:
             logger.warning("Cloud sync failed (network): %s", e)
             return SyncResult()

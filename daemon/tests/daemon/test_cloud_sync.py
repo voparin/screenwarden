@@ -98,3 +98,12 @@ def test_register_raises_on_404():
                side_effect=HTTPError(None, 404, "Not Found", {}, None)):
         with pytest.raises(RuntimeError, match="not found or expired"):
             cs.register("SW-BADCODE", "jakob-laptop")
+
+
+@pytest.mark.parametrize("code, revoked", [(401, True), (500, False)])
+def test_sync_tells_a_disconnected_computer_from_a_server_error(code, revoked):
+    from urllib.error import HTTPError
+    with patch("screenwarden.daemon.cloud_sync.urllib.request.urlopen",
+               side_effect=HTTPError(None, code, "", {}, None)):
+        result = CloudSync(API_URL, TOKEN).sync(users={"jakob": 0}, today=date(2026, 8, 29))
+    assert (result.ok, result.revoked) == (False, revoked)

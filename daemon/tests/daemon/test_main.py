@@ -1,18 +1,42 @@
 import json
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 import screenwarden.daemon.main as daemon_main
 from screenwarden.daemon.cloud_sync import SyncResult
-from screenwarden.daemon.tracker import Tracker
+from screenwarden.daemon.config import UserConfig
+from screenwarden.daemon.tracker import Tracker, TrackerState
 
 LIMITS = {"daily_limit_minutes": 30, "warning_minutes": 5, "grace_minutes": 5}
 
 
+@pytest.fixture(autouse=True)
+def tray_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(daemon_main, "TRAY_DIR", str(tmp_path / "tray"))
+    monkeypatch.setattr(daemon_main, "CLOUD_LIMITS_PATH", str(tmp_path / "cloud-limits.json"))
+    return tmp_path / "tray"
+
+
 class StopLoop(BaseException):
     pass
+
+
+class FakeTime:
+    """Sleeping moves the clock; the daemon is stopped at `end`."""
+
+    def __init__(self, end, on_sleep=lambda now: None):
+        self.now, self.end, self.on_sleep = 0.0, end, on_sleep
+
+    def sleep(self, seconds):
+        self.now += seconds
+        if self.now >= self.end:
+            raise StopLoop
+        self.on_sleep(self.now)
+
+    def patch(self):
+        return patch.multiple(daemon_main.time, sleep=self.sleep, monotonic=lambda: self.now)
 
 
 @pytest.mark.parametrize("first_result", [
@@ -41,7 +65,7 @@ def test_cloud_limit_is_enforced_and_survives_config_reload(tmp_path, first_resu
         patch.object(daemon_main, "Tracker", RecordingTracker),
         patch.object(daemon_main.uvicorn, "run"),
         patch.object(daemon_main.signal, "signal"),
-        patch.object(daemon_main.time, "sleep", side_effect=[None, None, StopLoop]),
+        FakeTime(end=90).patch(),
         patch.object(daemon_main.SessionDetector, "is_active", return_value=False),
         patch.object(daemon_main.CloudSync, "sync", side_effect=results),
         pytest.raises(StopLoop),
@@ -65,47 +89,159 @@ def test_dashboard_can_be_off(tmp_path):
         patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
         patch.object(daemon_main.uvicorn, "run") as run,
         patch.object(daemon_main.signal, "signal"),
-        patch.object(daemon_main.time, "sleep", side_effect=StopLoop),
+        FakeTime(end=30).patch(),
         pytest.raises(StopLoop),
     ):
         daemon_main.run()
     run.assert_not_called()
 
 
-def test_locks_again_every_tick_until_extra_time_is_granted(tmp_path):
+def test_locks_again_within_seconds_until_extra_time_is_granted(tmp_path):
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
         "users: {jakob: {daily_limit_minutes: 1, warning_minutes: 0, grace_minutes: 0}}\n"
     )
     db_path = str(tmp_path / "usage.db")
-    locks_per_tick = []
-    sessions = {"ids": ["2"]}
+    locks = []
 
-    def end_of_tick(_):
-        locks_per_tick.append(lock.call_count)
-        lock.reset_mock()
-        tick = len(locks_per_tick)
-        sessions["ids"] = [] if tick == 4 else ["2"]  # logged out for one tick
-        if tick == 5:
+    def on_sleep(now):
+        if now == 90:
             db = daemon_main.Database(db_path)
             db.add_time_grant("jakob", datetime.now(), 600, None)
             db.close()
-        if tick == 6:
-            raise StopLoop
 
+    clock = FakeTime(end=150, on_sleep=on_sleep)
     with (
         patch.object(daemon_main, "DB_PATH", db_path),
         patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
         patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
         patch.object(daemon_main.uvicorn, "run"),
         patch.object(daemon_main.signal, "signal"),
-        patch.object(daemon_main.time, "sleep", side_effect=end_of_tick),
-        patch.object(daemon_main.SessionDetector, "get_session_ids", lambda self: sessions["ids"]),
-        patch.object(daemon_main.SessionDetector, "is_active", lambda self: bool(sessions["ids"])),
+        clock.patch(),
+        # Nobody at the screen for a while
+        patch.object(daemon_main.SessionDetector, "is_active", lambda self: not 45 < clock.now < 75),
         patch.object(daemon_main.Enforcer, "send_desktop_notification"),
-        patch.object(daemon_main.Enforcer, "lock_sessions") as lock,
+        patch.object(daemon_main.Enforcer, "enforce_lock", lambda self, detector: locks.append(clock.now)),
         pytest.raises(StopLoop),
     ):
         daemon_main.run()
 
-    assert locks_per_tick == [0, 1, 1, 1, 0, 0]
+    # One minute is used up at the second tick, at 30 s; the grant comes at 90 s
+    assert sorted(set(locks)) == list(range(30, 90, 3))
+
+
+@pytest.mark.parametrize("limits, used_minutes, text", [
+    ((60, 10, 5), 50, "Your screen time for today runs out in 10 minutes. The screen locks 5 minutes after that."),
+    ((60, 1, 0), 59, "Your screen time for today runs out in 1 minute. The screen locks then."),
+    ((60, 5, 2), 60, "Your screen will lock in 2 minutes. Save your work."),
+    # The daemon was restarted, or the limit lowered, in the middle of it
+    ((60, 5, 5), 64, "Your screen will lock in 1 minute. Save your work."),
+])
+def test_notifications_say_the_time_really_left(tmp_path, limits, used_minutes, text):
+    db = daemon_main.Database(str(tmp_path / "usage.db"))
+    db.init_schema()
+    today = datetime.now().date()
+    db.add_usage_seconds("alex", today, used_minutes * 60)
+    tracker = Tracker("alex", db, UserConfig(*limits))
+    tracker.refresh(today)
+    enforcer = MagicMock()
+    daemon_main._handle_state_change(tracker.state, TrackerState.OK, enforcer, tracker)
+    assert enforcer.send_desktop_notification.call_args.args[1] == text
+    db.close()
+
+
+def test_tray_files_belong_to_root_and_only_groups_can_read(tmp_path, tray_dir, monkeypatch):
+    tray_dir.mkdir()
+    (tray_dir / "former.json").write_text("{}")
+    db = daemon_main.Database(str(tmp_path / "usage.db"))
+    db.init_schema()
+    today = datetime.now().date()
+    tracker = Tracker("alex", db, UserConfig(60, 5, 5))
+    db.add_usage_seconds("alex", today, 600)
+    owners = []
+    monkeypatch.setattr(daemon_main.pwd, "getpwnam", lambda name: type("U", (), {"pw_gid": 1001}))
+    monkeypatch.setattr(daemon_main.grp, "getgrgid", lambda gid: type("G", (), {"gr_name": "alex"}))
+    monkeypatch.setattr(daemon_main, "_admin_gid", lambda: 27)
+    monkeypatch.setattr(daemon_main.os, "fchown", lambda fd, uid, gid: owners.append((uid, gid)))
+
+    daemon_main._write_tray_statuses({"alex": tracker}, db, today, "https://parents")
+
+    child, admin = tray_dir / "alex.json", tray_dir / "admin" / "alex.json"
+    assert sorted(tray_dir.rglob("*.json")) == [admin, child]
+    assert owners == [(-1, 1001), (-1, 27)]
+    assert {p.stat().st_mode & 0o777 for p in (child, admin)} == {0o640}
+    status = json.loads(child.read_text())
+    assert status["remaining_seconds"] == 3000
+    assert status["until_lock_seconds"] == 3300
+    assert "parent_page" not in status
+    assert json.loads(admin.read_text())["parent_page"] == "https://parents"
+    db.close()
+
+
+def test_cloud_limit_survives_a_restart_without_network(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "cloud: {device_token: token}\n"
+        "users: {jakob: {daily_limit_minutes: 120, warning_minutes: 5, grace_minutes: 5}}\n"
+    )
+
+    def run_once(result):
+        with (
+            patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
+            patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+            patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
+            patch.object(daemon_main.uvicorn, "run"),
+            patch.object(daemon_main.signal, "signal"),
+            FakeTime(end=30).patch(),
+            patch.object(daemon_main.SessionDetector, "is_active", return_value=False),
+            patch.object(daemon_main.CloudSync, "sync", return_value=result),
+            pytest.raises(StopLoop),
+        ):
+            daemon_main.run()
+        return json.loads((tmp_path / "status.json").read_text())["users"]["jakob"]["daily_limit_minutes"]
+
+    assert run_once(SyncResult(ok=True, config={"jakob": LIMITS})) == 30
+    assert run_once(SyncResult()) == 30
+    # Disconnected by the parent: the limits set on this computer count again
+    run_once(SyncResult(revoked=True))
+    assert run_once(SyncResult()) == 120
+
+
+def test_a_failed_save_of_the_limits_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(daemon_main, "CLOUD_LIMITS_PATH", str(tmp_path / "missing" / "limits.json"))
+    assert daemon_main._save_cloud_limits({"alex": UserConfig(30, 5, 5)}) is False
+
+
+def test_extra_time_from_the_cloud_counts_at_once(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "cloud: {device_token: token}\n"
+        "users: {jakob: {daily_limit_minutes: 1, warning_minutes: 0, grace_minutes: 0}}\n"
+    )
+    grant = SyncResult(ok=True, commands=[
+        {"type": "grant", "username": "jakob", "payload": {"extra_seconds": 600}}])
+    locks = []
+    clock = FakeTime(end=85)
+    with (
+        patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
+        patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+        patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
+        patch.object(daemon_main.uvicorn, "run"),
+        patch.object(daemon_main.signal, "signal"),
+        clock.patch(),
+        patch.object(daemon_main.SessionDetector, "is_active", return_value=True),
+        patch.object(daemon_main.CloudSync, "sync", side_effect=[SyncResult(), SyncResult(), grant]),
+        patch.object(daemon_main.Enforcer, "send_desktop_notification"),
+        patch.object(daemon_main.Enforcer, "enforce_lock", lambda self, detector: locks.append(clock.now)),
+        pytest.raises(StopLoop),
+    ):
+        daemon_main.run()
+    # Time is up at 30 s, the grant arrives with the sync at 60 s
+    assert max(locks) == 60
+
+
+@pytest.mark.parametrize("group, gid", [("alex", 100), ("users", 0)])
+def test_a_shared_group_never_gets_to_read(monkeypatch, group, gid):
+    monkeypatch.setattr(daemon_main.pwd, "getpwnam", lambda name: type("U", (), {"pw_gid": 100}))
+    monkeypatch.setattr(daemon_main.grp, "getgrgid", lambda _: type("G", (), {"gr_name": group}))
+    assert daemon_main._private_gid("alex") == gid
