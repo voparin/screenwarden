@@ -152,6 +152,7 @@ def test_tray_files_belong_to_root_and_only_groups_can_read(tmp_path, tray_dir, 
     db.add_usage_seconds("alex", today, 600)
     owners = []
     monkeypatch.setattr(daemon_main.pwd, "getpwnam", lambda name: type("U", (), {"pw_gid": 1001}))
+    monkeypatch.setattr(daemon_main.grp, "getgrgid", lambda gid: type("G", (), {"gr_name": "alex"}))
     monkeypatch.setattr(daemon_main, "_admin_gid", lambda: 27)
     monkeypatch.setattr(daemon_main.os, "fchown", lambda fd, uid, gid: owners.append((uid, gid)))
 
@@ -221,3 +222,10 @@ def test_extra_time_from_the_cloud_counts_at_once(tmp_path):
         daemon_main.run()
     # Time is up at 30 s, the grant arrives with the sync at 60 s
     assert max(locks) == 60
+
+
+@pytest.mark.parametrize("group, gid", [("alex", 100), ("users", 0)])
+def test_a_shared_group_never_gets_to_read(monkeypatch, group, gid):
+    monkeypatch.setattr(daemon_main.pwd, "getpwnam", lambda name: type("U", (), {"pw_gid": 100}))
+    monkeypatch.setattr(daemon_main.grp, "getgrgid", lambda _: type("G", (), {"gr_name": group}))
+    assert daemon_main._private_gid("alex") == gid

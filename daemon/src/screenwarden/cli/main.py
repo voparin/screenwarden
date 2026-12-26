@@ -139,6 +139,8 @@ def _pair(raw: dict, code: str):
 
     cloud = raw["cloud"]
     cloud["device_token"] = CloudSync(cloud["api_url"], "").register(code, socket.gethostname())
+    # Limits kept from an earlier pairing are not this one's
+    (DATA_DIR / "cloud-limits.json").unlink(missing_ok=True)
     # Limits are set on the parent page from now on
     raw["dashboard"]["enabled"] = False
 

@@ -21,14 +21,15 @@ FORGET_FAILURE_SECONDS = 300
 
 # Desktops that tell logind when the screen is locked. On others an unset
 # LockedHint proves nothing, and logging out could cost work behind a locked screen.
-REPORTING_DESKTOPS = ("gnome", "ubuntu", "kde", "plasma")
+REPORTING_DESKTOPS = {"gnome", "ubuntu", "kde", "plasma"}
 
 
 class Enforcer:
     def __init__(self, username: str):
         self._username = username
-        self._lock_failing_since: float | None = None
-        self._last_failure = 0.0
+        # Per session: when its warning was sent, and when it was last seen unlocked
+        self._warned_at: dict[str, float] = {}
+        self._last_failure: dict[str, float] = {}
 
     def enforce_lock(self, detector: SessionDetector):
         """Locks the user's sessions, and logs them out if locking does not work.
@@ -40,7 +41,7 @@ class Enforcer:
         """
         unlocked = detector.get_unlocked_sessions()
         if not unlocked:
-            self._lock_failing_since = None
+            self.lock_not_needed()
             return
         if not detector.at_the_screen(unlocked):
             # Only away, perhaps on another console for a moment: that must not
@@ -57,38 +58,41 @@ class Enforcer:
             time.sleep(0.5)
             unlocked = detector.get_unlocked_sessions()
         if not unlocked:
-            self._lock_failing_since = None
+            self.lock_not_needed()
         if in_use:
             self._handle_failure(in_use)
 
     def _handle_failure(self, in_use: dict[str, dict[str, str]]):
         now = time.monotonic()
-        if now - self._last_failure > FORGET_FAILURE_SECONDS:
-            self._lock_failing_since = None
-        self._last_failure = now
-        may_log_out = not self._is_admin() and all(map(self._is_surely_unlocked, in_use.values()))
-
-        if self._lock_failing_since is None:
-            self._lock_failing_since = now
-            logger.warning("Session %s of %s did not lock", ", ".join(in_use), self._username)
-            if may_log_out:
-                self._warn_before_logout(in_use)
-            else:
-                # An admin is most likely the parent, set up by mistake
-                logger.warning("Not logging %s out: an admin, or a desktop that does not report locking",
-                               self._username)
-        elif may_log_out and now - self._lock_failing_since >= LOGOUT_AFTER_SECONDS:
-            logger.warning("Logging out session %s of %s", ", ".join(in_use), self._username)
-            for session_id in in_use:
+        is_admin = self._is_admin()
+        to_warn = {}
+        for session_id, props in in_use.items():
+            last = self._last_failure.get(session_id)
+            self._last_failure[session_id] = now
+            is_new = last is None or now - last > FORGET_FAILURE_SECONDS
+            if is_new:
+                logger.warning("Session %s of %s did not lock", session_id, self._username)
+                self._warned_at.pop(session_id, None)
+            if is_admin or not self._is_surely_unlocked(props):
+                if is_new:
+                    # An admin is most likely the parent, set up by mistake
+                    logger.warning("Not logging it out: an admin, or a desktop that does not report locking")
+            elif session_id not in self._warned_at:
+                self._warned_at[session_id] = now
+                to_warn[session_id] = props
+            elif now - self._warned_at[session_id] >= LOGOUT_AFTER_SECONDS:
+                logger.warning("Logging out session %s of %s", session_id, self._username)
                 subprocess.run(["loginctl", "terminate-session", session_id], capture_output=True)
-            self._lock_failing_since = None
+                del self._warned_at[session_id]
+        if to_warn:
+            self._warn_before_logout(to_warn)
 
     @staticmethod
     def _is_surely_unlocked(props: dict[str, str]) -> bool:
         if props.get("Type") == "tty":
             return True  # a text console or SSH has no lock screen
-        desktop = props.get("Desktop", "").lower()
-        return any(name in desktop for name in REPORTING_DESKTOPS)
+        # Whole names, as in "ubuntu-wayland": Xubuntu and Lubuntu have other lockers
+        return bool(REPORTING_DESKTOPS & set(re.split(r"[:;-]", props.get("Desktop", "").lower())))
 
     def _warn_before_logout(self, in_use: dict[str, dict[str, str]]):
         text = f"You will be logged out in {LOGOUT_AFTER_SECONDS} seconds. Save your work now."
@@ -112,8 +116,9 @@ class Enforcer:
             logger.warning("Could not write to %s: %s", device, e)
 
     def lock_not_needed(self):
-        """There is time again, so a later failure starts over with a warning."""
-        self._lock_failing_since = None
+        """Locked, or there is time again: a later failure starts over with a warning."""
+        self._warned_at.clear()
+        self._last_failure.clear()
 
     def _is_admin(self) -> bool:
         result = subprocess.run(["id", "-nG", self._username], capture_output=True, text=True)

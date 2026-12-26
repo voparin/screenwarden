@@ -165,3 +165,13 @@ def test_tray_starts_at_login_on_a_desktop(computer):
     program = entry.split("Exec=/usr/bin/python3 -I ")[1].splitlines()[0]
     icon = entry.split("Icon=")[1].splitlines()[0]
     assert Path(program).is_file() and Path(icon).is_file()
+
+
+def test_pairing_again_forgets_the_earlier_limits(computer):
+    cli.DATA_DIR.mkdir()
+    limits = cli.DATA_DIR / "cloud-limits.json"
+    limits.write_text("{}")
+    computer.install()
+    assert limits.exists()
+    computer.install("SW-ABC123")
+    assert not limits.exists()

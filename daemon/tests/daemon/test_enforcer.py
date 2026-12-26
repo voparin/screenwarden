@@ -37,6 +37,7 @@ def desktop(monkeypatch):
         obeys_lock = True
         locked = False
         active = True
+        session = "7"
         kind = "Type=wayland\nDesktop=ubuntu\nTTY=tty2"
         groups = "alex"
         time = 1000.0
@@ -46,7 +47,7 @@ def desktop(monkeypatch):
         def run(self, command, **kwargs):
             out = ""
             if command[:2] == ["loginctl", "list-sessions"]:
-                out = "SESSION UID USER SEAT TTY\n7 1001 alex seat0 tty2\n"
+                out = f"SESSION UID USER SEAT TTY\n{self.session} 1001 alex seat0 tty2\n"
             elif command[:2] == ["loginctl", "show-session"]:
                 out = (f"Active={'yes' if self.active else 'no'}\nState=active\nClass=user\n"
                        f"LockedHint={'yes' if self.locked else 'no'}\n{self.kind}\n")
@@ -138,9 +139,10 @@ def test_a_moment_on_another_console_does_not_restart_the_countdown(desktop):
     assert desktop.commands[-1] == LOGOUT
 
 
-def test_no_logout_on_a_desktop_that_does_not_report_locking(desktop):
+@pytest.mark.parametrize("name", ["i3", "Lubuntu", "xubuntu", ""])
+def test_no_logout_on_a_desktop_that_does_not_report_locking(desktop, name):
     desktop.obeys_lock = False
-    desktop.kind = "Type=x11\nDesktop=i3\nTTY="
+    desktop.kind = f"Type=x11\nDesktop={name}\nTTY="
     enforcer = Enforcer("alex")
     for _ in range(4):
         enforcer.enforce_lock(SessionDetector("alex"))
@@ -161,3 +163,17 @@ def test_a_text_console_is_warned_on_the_console(desktop, monkeypatch):
     desktop.time += 30
     enforcer.enforce_lock(SessionDetector("alex"))
     assert desktop.commands[-1] == LOGOUT
+
+
+@pytest.mark.parametrize("first", ["Type=x11\nDesktop=i3\nTTY=", "Type=wayland\nDesktop=ubuntu-wayland\nTTY="])
+def test_another_session_gets_its_own_warning(desktop, first):
+    desktop.obeys_lock = False
+    desktop.kind = first
+    enforcer = Enforcer("alex")
+    enforcer.enforce_lock(SessionDetector("alex"))
+    before = len(desktop.notes)
+    desktop.time += 60
+    desktop.session, desktop.kind = "8", "Type=wayland\nDesktop=ubuntu\nTTY="
+    enforcer.enforce_lock(SessionDetector("alex"))
+    assert len(desktop.notes) == before + 1
+    assert not [c for c in desktop.commands if c[0] == "terminate-session"]

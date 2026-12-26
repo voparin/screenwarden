@@ -276,6 +276,12 @@ def _admin_gid() -> int:
     return 0
 
 
+def _private_gid(username: str) -> int:
+    """The user's own group, or root's where accounts share one: then no tray icon for the child."""
+    user = pwd.getpwnam(username)
+    return user.pw_gid if grp.getgrgid(user.pw_gid).gr_name == username else 0
+
+
 def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date, parent_page: str | None):
     """What the tray icon shows: one file per child for them, one more for admins."""
     for_child = Path(TRAY_DIR)
@@ -300,7 +306,7 @@ def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date
             "until_lock_seconds": max(0, limit + tracker._config.grace_seconds - used),
         }
         try:
-            _write_json(for_child / f"{username}.json", status, pwd.getpwnam(username).pw_gid)
+            _write_json(for_child / f"{username}.json", status, _private_gid(username))
             _write_json(for_admins / f"{username}.json", {**status, "parent_page": parent_page}, _admin_gid())
         except (OSError, KeyError) as e:
             logger.warning("Could not write the tray status of %s: %s", username, e)
