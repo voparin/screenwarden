@@ -46,6 +46,9 @@ Icon={icon}
 NoDisplay=true
 """
 
+TRAY_UNIT = "screenwarden-tray.service"
+TRAY_IMPORTS = 'import gi; gi.require_version("Gtk", "3.0"); gi.require_version("AyatanaAppIndicator3", "0.1")'
+
 DEFAULT_LIMITS = {"daily_limit_minutes": 120, "warning_minutes": 5, "grace_minutes": 5}
 DEFAULT_API_URL = "https://screenwarden-cloud.onrender.com"
 
@@ -153,20 +156,84 @@ def _start_service():
     subprocess.run(["systemctl", "restart", "screenwarden"], check=True)
 
 
-def _install_tray():
+def _install_tray() -> bool:
     """Starts the icon at every login. It shows nothing to users who are not involved."""
     if not TRAY_AUTOSTART.parent.is_dir():
-        return  # no desktop on this computer
+        return False  # no desktop on this computer
     tray = Path(__file__).resolve().parent.parent / "tray"
     TRAY_AUTOSTART.write_text(TRAY_DESKTOP_ENTRY.format(tray=tray / "__main__.py", icon=tray / "icons" / "ok.svg"))
     TRAY_AUTOSTART.chmod(0o644)
+    return True
+
+
+def _desktop_users() -> set[str]:
+    """Who is logged in to a desktop now."""
+    users = set()
+    listed = subprocess.run(["loginctl", "list-sessions", "--no-legend", "--no-pager"],
+                            capture_output=True, text=True).stdout
+    for line in listed.splitlines():
+        shown = subprocess.run(
+            ["loginctl", "show-session", line.split()[0], "-p", "Name", "-p", "Type", "-p", "Class", "-p", "State"],
+            capture_output=True, text=True).stdout
+        props = dict(p.split("=", 1) for p in shown.splitlines() if "=" in p)
+        if (props.get("Type") in ("x11", "wayland") and props.get("Class") == "user"
+                and props.get("State") != "closing"):
+            users.add(props["Name"])
+    return users
+
+
+def _run_as(username: str, *command: str) -> subprocess.CompletedProcess:
+    """Runs a command on the user's own session bus."""
+    runtime_dir = f"/run/user/{pwd.getpwnam(username).pw_uid}"
+    return subprocess.run(
+        ["runuser", "-u", username, "--", "env", f"XDG_RUNTIME_DIR={runtime_dir}",
+         f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime_dir}/bus", *command],
+        capture_output=True, text=True, timeout=20)
+
+
+def _start_tray(username: str) -> str | None:
+    """Starts the icon in a desktop that is already open. Returns what went wrong."""
+    program = str(Path(__file__).resolve().parent.parent / "tray" / "__main__.py")
+    try:
+        # The one from before an update still runs the old code
+        subprocess.run(["pkill", "-u", username, "-f", r"^/usr/bin/python3 -I .*/screenwarden/tray/__main__\.py"])
+        _run_as(username, "systemctl", "--user", "stop", TRAY_UNIT)
+        # The user's service manager knows the display, this process does not
+        started = _run_as(
+            username, "systemd-run", "--user", "--quiet", "--collect", f"--unit={TRAY_UNIT}",
+            "--property=PartOf=graphical-session.target", "/usr/bin/python3", "-I", program)
+        time.sleep(2)
+        if started.returncode != 0 or _run_as(username, "systemctl", "--user", "is-active", TRAY_UNIT).returncode != 0:
+            return "it did not start now, log out and in again"
+        if "org.kde.StatusNotifierWatcher" not in _run_as(username, "busctl", "--user", "--no-pager", "list").stdout:
+            return "this desktop shows no tray icons, turn on the AppIndicator extension"
+    except (KeyError, OSError, subprocess.TimeoutExpired) as e:
+        return f"it did not start now ({e}), log out and in again"
+    return None
+
+
+def _start_trays(children: list[str]):
+    if subprocess.run(["/usr/bin/python3", "-c", TRAY_IMPORTS], capture_output=True).returncode != 0:
+        print("[--] No tray icon: its packages are missing. Limits work without it.")
+        return
+    # Everyone else would see nothing
+    for username in sorted(u for u in _desktop_users() if u in children or _is_admin(u)):
+        problem = _start_tray(username)
+        print(f"[--] Tray icon for {username}: {problem}" if problem else f"[ok] Tray icon started for {username}",
+              flush=True)
+    print("     Everyone else gets the tray icon at their next login.")
 
 
 def _wait_for_status(since: float, paired: bool) -> dict | None:
     """The daemon's first status after `since`, with the cloud reached if paired."""
     status = None
-    deadline = time.monotonic() + START_TIMEOUT_SECONDS
-    while time.monotonic() < deadline:
+    started = time.monotonic()
+    next_note = 10
+    while (waited := time.monotonic() - started) < START_TIMEOUT_SECONDS:
+        if waited >= next_note:
+            what = "the parent page's server, which may be waking up" if status else "the service"
+            print(f"  waiting for {what} ({next_note} of at most {START_TIMEOUT_SECONDS} s)", flush=True)
+            next_note += 10
         try:
             found = json.loads(STATUS_FILE.read_text())
             if found["updated_at"] >= since:
@@ -210,7 +277,7 @@ def cmd_install(args):
 
     pairing_error = None
     if args.code:
-        print("Connecting to the parent page...")
+        print("Connecting to the parent page, up to a minute if its server was asleep...", flush=True)
         try:
             _pair(raw, args.code)
         except RuntimeError as e:
@@ -219,10 +286,14 @@ def cmd_install(args):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     _write_config(raw)
     since = time.time()
+    print("Starting the service...", flush=True)
     _start_service()
-    _install_tray()
+    has_desktop = _install_tray()
     paired = bool(raw["cloud"]["device_token"])
+    print("Checking that everything works...", flush=True)
     ok = _report(_wait_for_status(since, paired), paired)
+    if has_desktop:
+        _start_trays(list(raw["users"]))
     if pairing_error:
         print(f"[!!] {pairing_error}")
         sys.exit(1)

@@ -1,4 +1,5 @@
 import hashlib
+import subprocess
 from importlib.metadata import version
 from pathlib import Path
 
@@ -30,7 +31,7 @@ def computer(tmp_path, monkeypatch):
     class Computer:
         accounts = {"parent": True, "alex": False}  # name -> is admin
         config = tmp_path / "etc" / "config.yaml"
-        registered = []
+        registered, trays = [], []
         register_error = None
         status = {"cloud_ok_at": 1.0}
 
@@ -40,7 +41,7 @@ def computer(tmp_path, monkeypatch):
             return yaml.safe_load(self.config.read_text())
 
     c = Computer()
-    c.registered = []
+    c.registered, c.trays = [], []
 
     def register(self, code, name):
         if c.register_error:
@@ -62,6 +63,7 @@ def computer(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_start_service", lambda: None)
     monkeypatch.setattr(cli, "TRAY_AUTOSTART", tmp_path / "autostart" / "tray.desktop")
     monkeypatch.setattr(cli, "_wait_for_status", wait)
+    monkeypatch.setattr(cli, "_start_trays", lambda children: c.trays.append(children))
     monkeypatch.setattr(CloudSync, "register", register)
     return c
 
@@ -161,6 +163,7 @@ def test_dashboard_can_be_turned_on_with_a_password(computer, monkeypatch):
 def test_tray_starts_at_login_on_a_desktop(computer):
     cli.TRAY_AUTOSTART.parent.mkdir()
     computer.install("SW-ABC123")
+    assert computer.trays == [["alex"]]
     entry = cli.TRAY_AUTOSTART.read_text()
     program = entry.split("Exec=/usr/bin/python3 -I ")[1].splitlines()[0]
     icon = entry.split("Icon=")[1].splitlines()[0]
@@ -175,3 +178,71 @@ def test_pairing_again_forgets_the_earlier_limits(computer):
     assert limits.exists()
     computer.install("SW-ABC123")
     assert not limits.exists()
+
+
+@pytest.fixture
+def desktops(monkeypatch):
+    """Answers the commands that start the tray icons."""
+    class Desktops:
+        sessions = {
+            "1": "Name=parent\nType=wayland\nClass=user\nState=online\n",
+            "2": "Name=alex\nType=x11\nClass=user\nState=active\n",
+            "3": "Name=guest\nType=wayland\nClass=user\nState=online\n",
+            "4": "Name=gdm\nType=wayland\nClass=greeter\nState=online\n",
+            "5": "Name=alex\nType=tty\nClass=user\nState=active\n",
+        }
+        packages, started, watcher = 0, 0, "org.kde.StatusNotifierWatcher"
+
+        def run(self, command, **kwargs):
+            code, out = 0, ""
+            if command[:2] == ["loginctl", "list-sessions"]:
+                out = "".join(f"{i} 1000 x seat0\n" for i in self.sessions)
+            elif command[:2] == ["loginctl", "show-session"]:
+                out = self.sessions[command[2]]
+            elif command[0] == "/usr/bin/python3":
+                code = self.packages
+            elif "is-active" in command:
+                code = self.started
+            elif "busctl" in command:
+                out = self.watcher
+            return subprocess.CompletedProcess(command, code, stdout=out, stderr="")
+
+    d = Desktops()
+    monkeypatch.setattr(cli.subprocess, "run", d.run)
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    monkeypatch.setattr(cli.pwd, "getpwnam", lambda name: type("U", (), {"pw_uid": 1000}))
+    monkeypatch.setattr(cli, "_is_admin", lambda name: name == "parent")
+    return d
+
+
+def test_starts_the_icon_for_the_child_and_admins_who_are_logged_in(desktops, capsys):
+    cli._start_trays(["alex"])
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:2] == ["[ok] Tray icon started for alex", "[ok] Tray icon started for parent"]
+    assert not any("guest" in line or "gdm" in line for line in lines)
+
+
+@pytest.mark.parametrize("change, text", [
+    ({"packages": 1}, "packages are missing"),
+    ({"started": 3}, "log out and in again"),
+    ({"watcher": ""}, "AppIndicator extension"),
+])
+def test_says_why_there_is_no_icon(desktops, capsys, change, text):
+    for name, value in change.items():
+        setattr(desktops, name, value)
+    cli._start_trays(["alex"])
+    out = capsys.readouterr().out
+    assert text in out and "[ok]" not in out
+
+
+def test_says_what_it_is_waiting_for(tmp_path, monkeypatch, capsys):
+    clock = [0.0]
+    monkeypatch.setattr(cli.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(cli.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(cli, "STATUS_FILE", tmp_path / "status.json")
+    assert cli._wait_for_status(0, paired=True) is None
+    assert "waiting for the service (10 of" in capsys.readouterr().out
+    clock[0] = 0.0
+    cli.STATUS_FILE.write_text('{"updated_at": 1, "cloud_ok_at": null, "users": {}}')
+    assert cli._wait_for_status(0, paired=True)["updated_at"] == 1
+    assert "server, which may be waking up (10 of" in capsys.readouterr().out

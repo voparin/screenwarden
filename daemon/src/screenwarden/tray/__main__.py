@@ -3,11 +3,13 @@
 Runs in the desktop session with the system's Python, which has the GTK
 bindings, so nothing here may import the rest of the package's dependencies.
 """
+import fcntl
 import os
 import pwd
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -65,6 +67,19 @@ class Tray:
         return menu
 
 
+def only_one():
+    """Keeps a second icon away. Returns the lock, held until this process ends."""
+    lock = open(Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "screenwarden-tray.lock", "w")
+    # After a quick logout and login the previous one may still be stopping
+    for _ in range(15):
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except BlockingIOError:
+            time.sleep(1)
+    sys.exit("The icon is already running")
+
+
 def main():
     if not Gtk.init_check(None)[0]:
         sys.exit("No desktop to show the icon on")
@@ -74,6 +89,7 @@ def main():
     if "--check" in sys.argv:  # for the installer's test
         print(tray._shown)
         return
+    lock = only_one()  # noqa: F841
     GLib.timeout_add_seconds(REFRESH_SECONDS, tray.refresh)
     Gtk.main()
 
