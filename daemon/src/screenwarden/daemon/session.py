@@ -13,8 +13,31 @@ class SessionDetector:
         )
         return result.stdout
 
+    def _session_properties(self, session_id: str) -> dict[str, str]:
+        result = subprocess.run(
+            ["loginctl", "show-session", session_id,
+             "-p", "Active", "-p", "State", "-p", "Class", "-p", "LockedHint"],
+            capture_output=True,
+            text=True,
+        )
+        return dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+
     def is_active(self) -> bool:
-        return bool(self.get_session_ids())
+        """Whether the user is at the screen now, not just logged in.
+
+        A session left behind with "switch user", or a locked one, takes none
+        of the child's time. If loginctl tells nothing, it counts as in use.
+        """
+        for session_id in self.get_session_ids():
+            props = self._session_properties(session_id)
+            if (
+                props.get("Active", "yes") == "yes"
+                and props.get("State") != "closing"
+                and props.get("Class", "user") == "user"
+                and props.get("LockedHint", "no") == "no"
+            ):
+                return True
+        return False
 
     def get_session_ids(self) -> list[str]:
         # A user can have several sessions (desktop, SSH, and on newer systemd

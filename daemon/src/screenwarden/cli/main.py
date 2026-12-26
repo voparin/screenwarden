@@ -2,6 +2,7 @@ import argparse
 import getpass
 import hashlib
 import os
+import pwd
 import shutil
 import socket
 import subprocess
@@ -58,6 +59,27 @@ def _daemon_path() -> str:
     return shutil.which("screenwarden-daemon") or "/usr/bin/screenwarden-daemon"
 
 
+def _is_admin(username: str) -> bool:
+    groups = subprocess.run(["id", "-nG", username], capture_output=True, text=True).stdout.split()
+    return username == os.environ.get("SUDO_USER") or bool({"sudo", "wheel"} & set(groups))
+
+
+def _ask_child_username() -> str:
+    print("Whose screen time should be limited? Enter the child's account, not your own.")
+    while True:
+        username = input("Child's Linux username: ").strip()
+        try:
+            pwd.getpwnam(username)
+        except KeyError:
+            print(f"There is no user '{username}' on this computer.")
+            continue
+        if not _is_admin(username):
+            return username
+        answer = input(f"'{username}' looks like the parent's (admin) account. Limit it anyway? [y/N]: ")
+        if answer.strip().lower() == "y":
+            return username
+
+
 def cmd_install(args):
     if os.geteuid() != 0:
         print("Error: 'screenwarden install' must be run as root (use sudo)", file=sys.stderr)
@@ -66,8 +88,9 @@ def cmd_install(args):
     print("screenwarden install")
     print("====================")
 
-    username = input("Child's Linux username: ").strip()
-    password = getpass.getpass("Dashboard password: ")
+    username = _ask_child_username()
+    print("Now choose a new password for the parent's dashboard. Do not tell it to the child.")
+    password = getpass.getpass("New dashboard password: ")
     password_hash = hashlib.sha256(password.encode()).hexdigest()
 
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
@@ -82,7 +105,9 @@ def cmd_install(args):
 
     SERVICE_FILE.write_text(SYSTEMD_UNIT.format(exec_path=_daemon_path()))
     subprocess.run(["systemctl", "daemon-reload"])
-    subprocess.run(["systemctl", "enable", "--now", "screenwarden"])
+    subprocess.run(["systemctl", "enable", "screenwarden"])
+    # Not "enable --now": that leaves a running daemon on the old settings
+    subprocess.run(["systemctl", "restart", "screenwarden"])
     print("Service enabled and started.")
     print(f"\nDashboard available at http://localhost:8080")
     print(f"\nTo connect to the screenwarden cloud app, run:")

@@ -47,11 +47,15 @@ def check_running():
 
 
 def main():
+    sh("sudo useradd -m kid")
     # Fresh install, answering the prompts on a terminal while stdin is the pipe
     child = pexpect.spawn("bash", ["-c", PIPED], timeout=90, encoding="utf-8", logfile=sys.stdout)
     child.delaybeforesend = 1  # sudo drops input typed while it switches the terminal
     child.expect("Press Enter")
     child.sendline("")
+    child.expect("Linux username: ")
+    child.sendline("nosuchuser")
+    child.expect("no user")
     child.expect("Linux username: ")
     child.sendline("kid")
     child.expect("password: ", timeout=15)

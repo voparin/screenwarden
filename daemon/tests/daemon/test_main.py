@@ -77,6 +77,7 @@ def test_locks_again_every_tick_until_extra_time_is_granted(tmp_path):
         patch.object(daemon_main.signal, "signal"),
         patch.object(daemon_main.time, "sleep", side_effect=end_of_tick),
         patch.object(daemon_main.SessionDetector, "get_session_ids", lambda self: sessions["ids"]),
+        patch.object(daemon_main.SessionDetector, "is_active", lambda self: bool(sessions["ids"])),
         patch.object(daemon_main.Enforcer, "send_desktop_notification"),
         patch.object(daemon_main.Enforcer, "lock_sessions") as lock,
         pytest.raises(StopLoop),
