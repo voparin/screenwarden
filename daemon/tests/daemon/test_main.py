@@ -130,16 +130,24 @@ def test_locks_again_within_seconds_until_extra_time_is_granted(tmp_path):
     assert sorted(set(locks)) == list(range(30, 90, 3))
 
 
-@pytest.mark.parametrize("state, limits, text", [
-    (TrackerState.WARNING, (60, 10, 5),
-     "Your screen time for today runs out in 10 minutes. The screen locks 5 minutes after that."),
-    (TrackerState.WARNING, (60, 1, 0), "Your screen time for today runs out in 1 minute. The screen locks then."),
-    (TrackerState.GRACE, (60, 5, 2), "Your screen will lock in 2 minutes. Save your work."),
+@pytest.mark.parametrize("limits, used_minutes, text", [
+    ((60, 10, 5), 50, "Your screen time for today runs out in 10 minutes. The screen locks 5 minutes after that."),
+    ((60, 1, 0), 59, "Your screen time for today runs out in 1 minute. The screen locks then."),
+    ((60, 5, 2), 60, "Your screen will lock in 2 minutes. Save your work."),
+    # The daemon was restarted, or the limit lowered, in the middle of it
+    ((60, 5, 5), 64, "Your screen will lock in 1 minute. Save your work."),
 ])
-def test_notifications_say_the_configured_times(state, limits, text):
+def test_notifications_say_the_time_really_left(tmp_path, limits, used_minutes, text):
+    db = daemon_main.Database(str(tmp_path / "usage.db"))
+    db.init_schema()
+    today = datetime.now().date()
+    db.add_usage_seconds("alex", today, used_minutes * 60)
+    tracker = Tracker("alex", db, UserConfig(*limits))
+    tracker.refresh(today)
     enforcer = MagicMock()
-    daemon_main._handle_state_change(state, TrackerState.OK, enforcer, UserConfig(*limits))
+    daemon_main._handle_state_change(tracker.state, TrackerState.OK, enforcer, tracker)
     assert enforcer.send_desktop_notification.call_args.args[1] == text
+    db.close()
 
 
 def test_tray_files_belong_to_root_and_only_groups_can_read(tmp_path, tray_dir, monkeypatch):
@@ -194,6 +202,14 @@ def test_cloud_limit_survives_a_restart_without_network(tmp_path):
 
     assert run_once(SyncResult(ok=True, config={"jakob": LIMITS})) == 30
     assert run_once(SyncResult()) == 30
+    # Disconnected by the parent: the limits set on this computer count again
+    run_once(SyncResult(revoked=True))
+    assert run_once(SyncResult()) == 120
+
+
+def test_a_failed_save_of_the_limits_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(daemon_main, "CLOUD_LIMITS_PATH", str(tmp_path / "missing" / "limits.json"))
+    assert daemon_main._save_cloud_limits({"alex": UserConfig(30, 5, 5)}) is False
 
 
 def test_extra_time_from_the_cloud_counts_at_once(tmp_path):

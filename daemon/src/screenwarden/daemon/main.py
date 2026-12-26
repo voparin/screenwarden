@@ -108,7 +108,7 @@ def run():
             prev_state = tracker.state
             tracker.refresh(date.today())
             if tracker.state != prev_state:
-                _handle_state_change(tracker.state, prev_state, enforcers[username], tracker._config)
+                _handle_state_change(tracker.state, prev_state, enforcers[username], tracker)
 
     running = True
     cloud_ok_at: float | None = None
@@ -140,7 +140,7 @@ def run():
                 tracker.tick(active=active, now=now, today=today)
 
                 if tracker.state != prev_state:
-                    _handle_state_change(tracker.state, prev_state, enforcer, tracker._config)
+                    _handle_state_change(tracker.state, prev_state, enforcer, tracker)
 
             enforce_locks()
 
@@ -153,6 +153,9 @@ def run():
                     )
                     if result.ok:
                         cloud_ok_at = time.time()
+                    if result.revoked:
+                        # Back to the limits set on this computer
+                        cloud_users.clear()
                     for cmd in result.commands:
                         if cmd["type"] == "grant" and cmd["username"] in trackers:
                             db.add_time_grant(
@@ -188,8 +191,8 @@ def run():
                     logger.exception("Unexpected error in cloud sync — continuing with local config")
 
                 if cloud_users != saved_cloud_users:
-                    _save_cloud_limits(cloud_users)
-                    saved_cloud_users = dict(cloud_users)
+                    if _save_cloud_limits(cloud_users):
+                        saved_cloud_users = dict(cloud_users)
                 refresh_states()
 
             _write_status(trackers, db, today, cloud_ok_at)
@@ -247,11 +250,13 @@ def _load_cloud_limits() -> dict[str, UserConfig]:
         return {}
 
 
-def _save_cloud_limits(users: dict[str, UserConfig]):
+def _save_cloud_limits(users: dict[str, UserConfig]) -> bool:
     try:
         _write_json(Path(CLOUD_LIMITS_PATH), {name: asdict(limits) for name, limits in users.items()})
     except OSError as e:
         logger.warning("Could not write %s: %s", CLOUD_LIMITS_PATH, e)
+        return False
+    return True
 
 
 def _write_json(path: Path, data: dict, reader_gid: int | None = None):
@@ -312,7 +317,8 @@ def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date
             logger.warning("Could not write the tray status of %s: %s", username, e)
 
 
-def _minutes(count: int) -> str:
+def _minutes(seconds: int) -> str:
+    count = max(1, (seconds + 59) // 60)
     return "1 minute" if count == 1 else f"{count} minutes"
 
 
@@ -320,19 +326,21 @@ def _handle_state_change(
     new_state: TrackerState,
     prev_state: TrackerState,
     enforcer: Enforcer,
-    config: UserConfig,
+    tracker: Tracker,
 ):
-    grace = _minutes(config.grace_minutes)
+    # What is really left, which is less than configured after a restart or a
+    # lowered limit
+    grace = tracker._config.grace_seconds
     if new_state == TrackerState.WARNING:
         enforcer.send_desktop_notification(
             "Screen time warning",
-            f"Your screen time for today runs out in {_minutes(config.warning_minutes)}. "
-            f"The screen locks {f'{grace} after that' if config.grace_minutes else 'then'}.",
+            f"Your screen time for today runs out in {_minutes(tracker.seconds_left)}. "
+            f"The screen locks {f'{_minutes(grace)} after that' if grace else 'then'}.",
         )
     elif new_state == TrackerState.GRACE:
         enforcer.send_desktop_notification(
             "Screen time limit reached",
-            f"Your screen will lock in {grace}. Save your work.",
+            f"Your screen will lock in {_minutes(tracker.seconds_left + grace)}. Save your work.",
         )
     elif new_state == TrackerState.OK and prev_state in (TrackerState.WARNING, TrackerState.GRACE):
         enforcer.send_desktop_notification(

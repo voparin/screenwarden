@@ -35,6 +35,8 @@ def desktop(monkeypatch):
     """A fake computer with one session of alex's, and a clock that sleeping moves."""
     class Desktop:
         obeys_lock = True
+        delivers = True
+        graphics = False
         locked = False
         active = True
         session = "7"
@@ -68,7 +70,8 @@ def desktop(monkeypatch):
     monkeypatch.setattr(subprocess, "run", d.run)
     monkeypatch.setattr(enforcer_module.time, "monotonic", lambda: d.time)
     monkeypatch.setattr(enforcer_module.time, "sleep", d.sleep)
-    monkeypatch.setattr(Enforcer, "send_desktop_notification", lambda self, title, body: d.notes.append(body))
+    monkeypatch.setattr(Enforcer, "send_desktop_notification", lambda self, title, body, urgent=False: d.notes.append(body) or d.delivers)
+    monkeypatch.setattr(Enforcer, "_shows_graphics", staticmethod(lambda tty: d.graphics))
     return d
 
 
@@ -91,7 +94,7 @@ def test_logs_out_after_a_warning_when_the_screen_does_not_lock(desktop):
     enforcer = Enforcer("alex")
     enforcer.enforce_lock(SessionDetector("alex"))
     assert LOGOUT not in desktop.commands
-    assert desktop.notes == ["You will be logged out in 30 seconds. Save your work now."]
+    assert desktop.notes == ["You will be logged out in less than a minute. Save your work now."]
     desktop.time += 10
     enforcer.enforce_lock(SessionDetector("alex"))
     assert LOGOUT not in desktop.commands
@@ -155,11 +158,11 @@ def test_a_text_console_is_warned_on_the_console(desktop, monkeypatch):
     desktop.obeys_lock = False
     desktop.kind = "Type=tty\nDesktop=\nTTY=tty3"
     written = []
-    monkeypatch.setattr(Enforcer, "_write_to_terminal", staticmethod(lambda device, text: written.append((device, text))))
+    monkeypatch.setattr(Enforcer, "_write_to_terminal", staticmethod(lambda device, text: written.append((device, text)) or True))
     enforcer = Enforcer("alex")
     enforcer.enforce_lock(SessionDetector("alex"))
     assert written[0][0] == "/dev/tty3"
-    assert "logged out in 30 seconds" in written[0][1]
+    assert "logged out in less than a minute" in written[0][1]
     desktop.time += 30
     enforcer.enforce_lock(SessionDetector("alex"))
     assert desktop.commands[-1] == LOGOUT
@@ -177,3 +180,34 @@ def test_another_session_gets_its_own_warning(desktop, first):
     enforcer.enforce_lock(SessionDetector("alex"))
     assert len(desktop.notes) == before + 1
     assert not [c for c in desktop.commands if c[0] == "terminate-session"]
+
+
+def test_waits_longer_when_the_warning_was_not_delivered(desktop):
+    desktop.obeys_lock = desktop.delivers = False
+    enforcer = Enforcer("alex")
+    enforcer.enforce_lock(SessionDetector("alex"))
+    desktop.time += 60
+    enforcer.enforce_lock(SessionDetector("alex"))
+    assert LOGOUT not in desktop.commands
+    desktop.time += 60
+    enforcer.enforce_lock(SessionDetector("alex"))
+    assert desktop.commands[-1] == LOGOUT
+
+
+def test_a_desktop_started_from_a_console_is_not_logged_out(desktop):
+    desktop.obeys_lock = False
+    desktop.kind, desktop.graphics = "Type=tty\nDesktop=\nTTY=tty3", True
+    enforcer = Enforcer("alex")
+    for _ in range(4):
+        enforcer.enforce_lock(SessionDetector("alex"))
+        desktop.time += 60
+    assert LOGOUT not in desktop.commands
+
+
+def test_a_session_that_locked_is_forgotten_even_if_another_stays_open():
+    enforcer = Enforcer("alex")
+    enforcer._last_failure = {"7": 1.0, "8": 1.0}
+    enforcer._logout_at = {"7": 31.0, "8": 31.0}
+    enforcer._forget_locked({"8": {}})
+    assert enforcer._logout_at == {"8": 31.0}
+    assert enforcer._last_failure == {"8": 1.0}
