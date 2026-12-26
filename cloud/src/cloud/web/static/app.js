@@ -239,7 +239,7 @@ async function loadDevices() {
 function renderDevices(devices) {
   devices.sort((a, b) => b.connected - a.connected || a.name.localeCompare(b.name, "hu"));
   $("#devices").replaceChildren(...(devices.length ? devices.map(deviceCard) : [
-    el("p", { className: "notice", textContent: "Még nincs párosított eszközöd. Add hozzá a gyerek gépét az alábbi gombbal." }),
+    el("p", { className: "notice", textContent: "Még nincs párosított eszközöd. Add hozzá a gyerek gépét vagy telefonját az alábbi gombbal." }),
   ]));
 }
 
@@ -254,7 +254,7 @@ function deviceCard(device) {
   if (device.connected && !device.users.length) {
     card.append(el("p", {
       className: "muted",
-      textContent: "Párosítva, de még nem küldött adatot. Bekapcsolt gépnél ez egy-két perc.",
+      textContent: "Párosítva, de még nem küldött adatot. Bekapcsolt eszköznél ez egy-két perc.",
     }));
   }
   card.append(...device.users.map((user) => childBlock(device, user)));
@@ -419,6 +419,7 @@ async function startPairing() {
   $("#pair-code").textContent = "…";
   $("#pair-expiry").textContent = "";
   $("#pair-command").textContent = "…";
+  $("#pair-app").textContent = `${location.host}/app`;
   try {
     const known = new Set((await api("GET", "/devices")).map((device) => device.id));
     const { code, expires_in_seconds } = await api("POST", "/devices/pairing-code");
