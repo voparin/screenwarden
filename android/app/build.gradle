@@ -1,0 +1,40 @@
+plugins { id "com.android.application" }
+
+android {
+    namespace "app.screenwarden.child"
+    compileSdk 35
+    defaultConfig {
+        applicationId "app.screenwarden.child"
+        minSdk 23
+        targetSdk 28
+        versionCode 1
+        versionName "0.1.0"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+    signingConfigs {
+        release {
+            if (System.getenv("ANDROID_KEYSTORE")) {
+                storeFile file(System.getenv("ANDROID_KEYSTORE"))
+                storeType "PKCS12"
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias "screenwarden"
+                keyPassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+    // Without the key (pull requests) the release build is left unsigned
+    buildTypes { release { signingConfig System.getenv("ANDROID_KEYSTORE") ? signingConfigs.release : null } }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    // Installed from our own page, not from Play, so Play's target rule does not apply.
+    lint { disable "ExpiredTargetSdkVersion" }
+}
+
+dependencies {
+    testImplementation "junit:junit:4.13.2"
+    androidTestImplementation "androidx.test:runner:1.5.2"
+    androidTestImplementation "androidx.test.ext:junit:1.1.5"
+    androidTestImplementation "androidx.test.uiautomator:uiautomator:2.2.0"
+}
