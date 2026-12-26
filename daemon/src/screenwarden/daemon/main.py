@@ -1,4 +1,6 @@
+import json
 import logging
+import os
 import signal
 import threading
 import time
@@ -20,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 DB_PATH = "/var/lib/screenwarden/usage.db"
 CONFIG_PATH = "/etc/screenwarden/config.yaml"
+STATUS_PATH = "/run/screenwarden/status.json"
 TICK_SECONDS = 30
 
 
@@ -36,15 +39,18 @@ def run():
     config.load()
 
     # Start the parent dashboard API in a background thread
-    api_app = create_app(db=db, config=config, password_hash=config.dashboard.password_hash)
-    api_thread = threading.Thread(
-        target=uvicorn.run,
-        args=(api_app,),
-        kwargs={"host": "0.0.0.0", "port": config.dashboard.port, "log_level": "warning"},
-        daemon=True,
-    )
-    api_thread.start()
-    logger.info("Dashboard started on port %d", config.dashboard.port)
+    if config.dashboard.enabled:
+        api_app = create_app(db=db, config=config, password_hash=config.dashboard.password_hash)
+        api_thread = threading.Thread(
+            target=uvicorn.run,
+            args=(api_app,),
+            kwargs={"host": "0.0.0.0", "port": config.dashboard.port, "log_level": "warning"},
+            daemon=True,
+        )
+        api_thread.start()
+        logger.info("Dashboard started on port %d", config.dashboard.port)
+    else:
+        logger.info("Dashboard is turned off")
 
     cloud: CloudSync | None = (
         CloudSync(config.cloud.api_url, config.cloud.device_token)
@@ -79,6 +85,7 @@ def run():
     rebuild_trackers()
 
     running = True
+    cloud_ok_at: float | None = None
 
     def handle_signal(signum, frame):
         nonlocal running
@@ -120,6 +127,8 @@ def run():
                         users={u: db.get_usage_today(u, today) for u in trackers},
                         today=today,
                     )
+                    if result.ok:
+                        cloud_ok_at = time.time()
                     for cmd in result.commands:
                         if cmd["type"] == "grant" and cmd["username"] in trackers:
                             db.add_time_grant(
@@ -154,6 +163,8 @@ def run():
                 except Exception:
                     logger.exception("Unexpected error in cloud sync — continuing with local config")
 
+            _write_status(trackers, db, today, cloud_ok_at)
+
         except Exception:
             logger.exception("Unhandled error in daemon loop")
 
@@ -161,6 +172,31 @@ def run():
 
     db.close()
     logger.info("screenwarden daemon stopped")
+
+
+def _write_status(trackers: dict[str, Tracker], db: Database, today: date, cloud_ok_at: float | None):
+    """What the installer reads to tell whether everything works. Root only."""
+    status = {
+        "updated_at": time.time(),
+        "cloud_ok_at": cloud_ok_at,
+        "users": {
+            username: {
+                "state": tracker.state.name,
+                "used_seconds": db.get_usage_today(username, today),
+                "daily_limit_minutes": tracker._config.daily_limit_minutes,
+            }
+            for username, tracker in trackers.items()
+        },
+    }
+    path = Path(STATUS_PATH)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(f"{path}.new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(status, f)
+        os.replace(f"{path}.new", path)
+    except OSError as e:
+        logger.warning("Could not write %s: %s", path, e)
 
 
 def _handle_state_change(

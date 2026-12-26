@@ -5,6 +5,7 @@ import yaml
 
 @dataclass
 class DashboardConfig:
+    enabled: bool = True
     port: int = 8080
     password_hash: str = ""
 
@@ -54,6 +55,7 @@ class Config:
         }
         dash = raw.get("dashboard", {})
         self.dashboard = DashboardConfig(
+            enabled=dash.get("enabled", True),
             port=dash.get("port", 8080),
             password_hash=dash.get("password_hash", ""),
         )

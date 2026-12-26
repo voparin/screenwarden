@@ -27,3 +27,12 @@ def test_page_assets_are_served_locally(client):
 @pytest.mark.parametrize("path", ["/static/../__init__.py", "/static/%2e%2e/__init__.py", "/static/missing.js"])
 def test_nothing_else_is_served(client, path):
     assert client.get(path).status_code == 404
+
+
+def test_install_script_is_served_and_matches_the_repo_copy(client):
+    from pathlib import Path
+    r = client.get("/install.sh")
+    assert r.status_code == 200
+    assert r.text.startswith("#!/usr/bin/env bash")
+    original = Path(__file__).parents[2] / "scripts" / "get-screenwarden.sh"
+    assert r.text == original.read_text()

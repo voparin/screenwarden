@@ -1,29 +1,63 @@
 #!/usr/bin/env python3
 """End-to-end test of get-screenwarden.sh. For throwaway machines only (CI):
-installs, updates and removes screenwarden system-wide.
+installs, updates and removes screenwarden system-wide, and adds two users.
 
 Usage: test-installer.py <wheel>   (needs pexpect, sudo and systemd)
 """
+import json
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 from base64 import b64encode
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pexpect
 
 WHEEL = str(Path(sys.argv[1]).resolve())
 SCRIPT = Path(__file__).with_name("get-screenwarden.sh")
-PIPED = f"cat {SCRIPT} | sudo SCREENWARDEN_PACKAGE={WHEEL} bash"
 UNIT = "/etc/systemd/system/screenwarden.service"
 CONFIG = "/etc/screenwarden/config.yaml"
+LEFTOVERS = (f"ls -d /opt/screenwarden /etc/screenwarden /var/lib/screenwarden /run/screenwarden {UNIT} "
+             "/usr/local/bin/screenwarden* 2>/dev/null")
+
+
+class FakeCloud(BaseHTTPRequestHandler):
+    synced = []
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        status, reply = 200, {"commands": [], "config": {}}
+        if self.path == "/devices/register":
+            if body["pairing_code"] == "SW-GOOD11":
+                reply = {"device_token": "tok"}
+            else:
+                status, reply = 410, {}
+        else:
+            FakeCloud.synced.append((self.headers["X-Device-Token"], body["users"][0]["username"]))
+        self.send_response(status)
+        self.end_headers()
+        self.wfile.write(json.dumps(reply).encode())
+
+    def log_message(self, *args):
+        pass
 
 
 def sh(command, check=True):
     print("+", command, flush=True)
-    return subprocess.run(command, shell=True, check=check, text=True, stdout=subprocess.PIPE).stdout
+    result = subprocess.run(command, shell=True, text=True, stdout=subprocess.PIPE)
+    print(result.stdout, flush=True)
+    assert not check or result.returncode == 0, f"exit {result.returncode}"
+    return result.stdout
+
+
+def piped(*args):
+    env = f"SCREENWARDEN_PACKAGE={WHEEL} SCREENWARDEN_API_URL={API}"
+    return f"cat {SCRIPT} | sudo {env} bash -s -- {' '.join(args)}"
 
 
 def dashboard_status(password):
@@ -39,58 +73,70 @@ def dashboard_status(password):
     raise SystemExit("dashboard did not start:\n" + sh("sudo journalctl -u screenwarden --no-pager", check=False))
 
 
-def check_running():
-    assert "ExecStart=/opt/screenwarden/bin/screenwarden-daemon" in sh(f"cat {UNIT}")
-    assert dashboard_status("s3cret") == 200
-    assert dashboard_status("wrong") == 401
-    sh("systemctl is-active screenwarden")
+def uninstall():
+    sh(f"cat {SCRIPT} | sudo bash -s -- --uninstall")
+    assert sh(LEFTOVERS, check=False) == ""
 
 
 def main():
-    sh("sudo useradd -m kid")
-    # Fresh install, answering the prompts on a terminal while stdin is the pipe
-    child = pexpect.spawn("bash", ["-c", PIPED], timeout=90, encoding="utf-8", logfile=sys.stdout)
+    sh("sudo useradd -m -s /bin/bash kid")
+    candidates = "sudo /opt/screenwarden/bin/screenwarden children"
+
+    # One command, no questions
+    out = sh(piped("SW-GOOD11"))
+    assert sh(candidates).split() == ["kid"]
+    assert "Watching kid, limit 120" in out and "Connected to the parent page" in out and "Done." in out
+    assert ("tok", "kid") in FakeCloud.synced
+    assert "ExecStart=/opt/screenwarden/bin/screenwarden-daemon" in sh(f"cat {UNIT}")
+    assert sh("ss -Hltn 'sport = :8080'") == "", "the dashboard should be off"
+
+    # Update keeps the settings
+    config = sh(f"sudo cat {CONFIG}")
+    assert "Done." in sh(piped())
+    assert sh(f"sudo cat {CONFIG}") == config
+    uninstall()
+
+    # An expired code fails loudly, but the limit works; not a code at all changes nothing
+    assert subprocess.run(piped("SW-OLD111"), shell=True).returncode != 0
+    sh("systemctl is-active screenwarden")
+    uninstall()
+    assert subprocess.run(piped("hello"), shell=True).returncode != 0
+    assert sh(LEFTOVERS, check=False) == ""
+
+    # Two possible children: choose from a list on the terminal, while stdin is the pipe
+    sh("sudo useradd -m -s /bin/bash bea")
+    child = pexpect.spawn("bash", ["-c", piped("SW-GOOD11")], timeout=90, encoding="utf-8", logfile=sys.stdout)
     child.delaybeforesend = 1  # sudo drops input typed while it switches the terminal
-    child.expect("Press Enter")
-    child.sendline("")
-    child.expect("Linux username: ")
-    child.sendline("nosuchuser")
-    child.expect("no user")
-    child.expect("Linux username: ")
-    child.sendline("kid")
-    child.expect("password: ", timeout=15)
-    child.sendline("s3cret")
+    child.expect(r"1\) bea")
+    child.expect(r"2\) kid")
+    child.expect("Number")
+    child.sendline("7")
+    child.expect("Number")
+    child.sendline("2")
+    child.expect("Watching kid")
+    child.expect("Done.")
     child.expect(pexpect.EOF)
     child.close()
     assert child.exitstatus == 0
-    check_running()
-    print(sh("screenwarden --version"))
+    uninstall()
 
-    # Update keeps the config
-    config = sh(f"sudo cat {CONFIG}")
-    assert "kid" in config
-    sh(PIPED)
-    assert sh(f"sudo cat {CONFIG}") == config
-    check_running()
-
-    # Uninstall leaves nothing behind
-    uninstall = f"cat {SCRIPT} | sudo bash -s -- --uninstall"
-    leftovers = f"ls -d /opt/screenwarden /etc/screenwarden /var/lib/screenwarden {UNIT} /usr/local/bin/screenwarden* 2>/dev/null"
-    sh(uninstall)
-    assert sh(leftovers, check=False) == ""
-
-    # Update from the old layout: installed into the system Python
+    # Update from the old layout: installed into the system Python, with a dashboard password
     sh(f"sudo python3 -m pip install -q --break-system-packages --ignore-installed {WHEEL}")
     sh("sudo mkdir -p /etc/screenwarden")
-    subprocess.run(["sudo", "tee", CONFIG], input=config, text=True, check=True, stdout=subprocess.DEVNULL)
+    old = (f"dashboard:\n  port: 8080\n  password_hash: {sha256(b's3cret').hexdigest()}\n"
+           "users:\n  kid:\n    daily_limit_minutes: 45\n    warning_minutes: 5\n    grace_minutes: 5\n")
+    subprocess.run(["sudo", "tee", CONFIG], input=old, text=True, check=True, stdout=subprocess.DEVNULL)
     unit = "[Service]\nExecStart=/usr/local/bin/screenwarden-daemon\n[Install]\nWantedBy=multi-user.target\n"
     subprocess.run(["sudo", "tee", UNIT], input=unit, text=True, check=True, stdout=subprocess.DEVNULL)
-    sh(PIPED)
-    check_running()
+    assert "Watching kid, limit 45" in sh(piped())
+    assert dashboard_status("s3cret") == 200
+    assert dashboard_status("wrong") == 401
     assert subprocess.run(["sudo", "python3", "-m", "pip", "show", "-q", "screenwarden"]).returncode != 0
-    sh(uninstall)
-    assert sh(leftovers, check=False) == ""
+    uninstall()
     print("installer OK")
 
 
+server = HTTPServer(("127.0.0.1", 0), FakeCloud)
+API = f"http://127.0.0.1:{server.server_port}"
+threading.Thread(target=server.serve_forever, daemon=True).start()
 main()

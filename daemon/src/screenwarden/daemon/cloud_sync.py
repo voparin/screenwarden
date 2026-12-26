@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 class SyncResult:
     commands: list = field(default_factory=list)
     config: dict = field(default_factory=dict)
+    ok: bool = False
 
 
 class CloudSync:
@@ -49,6 +50,7 @@ class CloudSync:
                 return SyncResult(
                     commands=body.get("commands", []),
                     config=body.get("config", {}),
+                    ok=True,
                 )
         except (URLError, OSError, TimeoutError) as e:
             logger.warning("Cloud sync failed (network): %s", e)
@@ -66,7 +68,7 @@ class CloudSync:
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urllib.request.urlopen(req, timeout=90) as resp:
                 body = json.loads(resp.read().decode())
                 return body["device_token"]
         except HTTPError as e:
@@ -75,6 +77,11 @@ class CloudSync:
                     f"Pairing code '{pairing_code}' not found or expired. "
                     "Generate a new code in the screenwarden web app."
                 ) from e
+            if e.code == 410:
+                raise RuntimeError(
+                    f"Pairing code '{pairing_code}' has expired or was already used. "
+                    "Generate a new code in the screenwarden web app."
+                ) from e
             raise RuntimeError(f"Registration failed: HTTP {e.code}") from e
-        except URLError as e:
+        except OSError as e:
             raise RuntimeError(f"Cannot reach cloud API at {self._api_url}: {e}") from e

@@ -1,12 +1,14 @@
 import argparse
 import getpass
 import hashlib
+import json
 import os
 import pwd
 import shutil
 import socket
 import subprocess
 import sys
+import time
 from importlib.metadata import version
 from pathlib import Path
 
@@ -16,6 +18,7 @@ CONFIG_DIR = Path("/etc/screenwarden")
 CONFIG_FILE = CONFIG_DIR / "config.yaml"
 DATA_DIR = Path("/var/lib/screenwarden")
 SERVICE_FILE = Path("/etc/systemd/system/screenwarden.service")
+STATUS_FILE = Path("/run/screenwarden/status.json")
 
 SYSTEMD_UNIT = """\
 [Unit]
@@ -32,23 +35,13 @@ RestartSec=10
 WantedBy=multi-user.target
 """
 
-DEFAULT_CONFIG = """\
-# screenwarden configuration
-# Edit directly or via the web dashboard at http://localhost:8080
-dashboard:
-  port: 8080
-  password_hash: "{password_hash}"
+DEFAULT_LIMITS = {"daily_limit_minutes": 120, "warning_minutes": 5, "grace_minutes": 5}
+DEFAULT_API_URL = "https://screenwarden-cloud.onrender.com"
 
-cloud:
-  api_url: https://screenwarden-cloud.onrender.com
-  device_token: ""
+# How long the daemon gets to start and reach the cloud, which may be waking up
+START_TIMEOUT_SECONDS = 60
 
-users:
-  {username}:
-    daily_limit_minutes: 120
-    warning_minutes: 5
-    grace_minutes: 5
-"""
+ADMIN_GROUPS = {"sudo", "wheel", "admin"}
 
 
 def _daemon_path() -> str:
@@ -61,58 +54,181 @@ def _daemon_path() -> str:
 
 def _is_admin(username: str) -> bool:
     groups = subprocess.run(["id", "-nG", username], capture_output=True, text=True).stdout.split()
-    return username == os.environ.get("SUDO_USER") or bool({"sudo", "wheel"} & set(groups))
+    return username == os.environ.get("SUDO_USER") or bool(ADMIN_GROUPS & set(groups))
 
 
-def _ask_child_username() -> str:
-    print("Whose screen time should be limited? Enter the child's account, not your own.")
-    while True:
-        username = input("Child's Linux username: ").strip()
+def _user_exists(username: str) -> bool:
+    try:
+        pwd.getpwnam(username)
+    except KeyError:
+        return False
+    return True
+
+
+def _child_candidates() -> list[str]:
+    """People's accounts on this computer that are not an admin's."""
+    return sorted(
+        entry.pw_name
+        for entry in pwd.getpwall()
+        if 1000 <= entry.pw_uid < 60000
+        and not entry.pw_shell.endswith(("/nologin", "/false"))
+        and not _is_admin(entry.pw_name)
+    )
+
+
+def _require_root(command: str):
+    if os.geteuid() != 0:
+        sys.exit(f"Error: 'screenwarden {command}' must be run as root (use sudo)")
+
+
+def _read_config() -> dict:
+    if not CONFIG_FILE.exists():
+        return {}
+    with open(CONFIG_FILE) as f:
+        return yaml.safe_load(f) or {}
+
+
+def _write_config(raw: dict):
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    new = CONFIG_FILE.with_suffix(".new")
+    # Holds the device token, so never readable by others, not even briefly
+    fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        yaml.dump(raw, f, default_flow_style=False)
+    os.replace(new, CONFIG_FILE)
+
+
+def _choose_users(current: dict, child: str | None, replace_admin: bool) -> dict:
+    """The users section to run with. Exits when only the parent can decide."""
+    if child:
+        if not _user_exists(child):
+            sys.exit(f"Error: there is no user '{child}' on this computer.")
+        return {child: current.get(child, DEFAULT_LIMITS)}
+
+    wrong = [name for name in current if not _user_exists(name) or _is_admin(name)]
+    if current and not (replace_admin and len(wrong) == len(current)):
+        for name in wrong:
+            print(f"Note: '{name}' is an admin account or does not exist. "
+                  "To limit someone else: sudo screenwarden install --child NAME")
+        return current
+
+    candidates = _child_candidates()
+    if not candidates:
+        sys.exit("Error: every account on this computer is an admin's. "
+                 "Create a normal account for the child, then run this again.")
+    if len(candidates) > 1:
+        sys.exit("Error: there are several accounts: " + ", ".join(candidates)
+                 + ".\nChoose one with: sudo screenwarden install [CODE] --child NAME")
+    limits = next(iter(current.values()), DEFAULT_LIMITS)
+    return {candidates[0]: limits}
+
+
+def _pair(raw: dict, code: str):
+    from screenwarden.daemon.cloud_sync import CloudSync
+
+    cloud = raw["cloud"]
+    cloud["device_token"] = CloudSync(cloud["api_url"], "").register(code, socket.gethostname())
+    # Limits are set on the parent page from now on
+    raw["dashboard"]["enabled"] = False
+
+
+def _start_service():
+    SERVICE_FILE.write_text(SYSTEMD_UNIT.format(exec_path=_daemon_path()))
+    subprocess.run(["systemctl", "daemon-reload"], check=True)
+    subprocess.run(["systemctl", "enable", "--quiet", "screenwarden"], check=True)
+    # Not "enable --now": that leaves a running daemon on the old settings
+    subprocess.run(["systemctl", "restart", "screenwarden"], check=True)
+
+
+def _wait_for_status(since: float, paired: bool) -> dict | None:
+    """The daemon's first status after `since`, with the cloud reached if paired."""
+    status = None
+    deadline = time.monotonic() + START_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
         try:
-            pwd.getpwnam(username)
-        except KeyError:
-            print(f"There is no user '{username}' on this computer.")
-            continue
-        if not _is_admin(username):
-            return username
-        answer = input(f"'{username}' looks like the parent's (admin) account. Limit it anyway? [y/N]: ")
-        if answer.strip().lower() == "y":
-            return username
+            found = json.loads(STATUS_FILE.read_text())
+            if found["updated_at"] >= since:
+                status = found
+                if not paired or found["cloud_ok_at"]:
+                    break
+        except (OSError, ValueError):
+            pass
+        time.sleep(1)
+    return status
+
+
+def _report(status: dict | None, paired: bool) -> bool:
+    """Says what works and what to do about the rest. True if all is well."""
+    if status is None:
+        print("[!!] The service did not start. See: sudo journalctl -u screenwarden")
+        return False
+    for name, user in status["users"].items():
+        print(f"[ok] Watching {name}, limit {user['daily_limit_minutes']} minutes a day")
+    if not paired:
+        print("[!!] Not connected to the parent page yet. Get a code there with")
+        print("     'Eszköz hozzáadása' and run the command it shows.")
+        return False
+    if not status["cloud_ok_at"]:
+        print("[!!] The parent page's server did not answer yet. The limit works meanwhile,")
+        print("     and the service keeps trying by itself.")
+        return False
+    print("[ok] Connected to the parent page")
+    return True
 
 
 def cmd_install(args):
-    if os.geteuid() != 0:
-        print("Error: 'screenwarden install' must be run as root (use sudo)", file=sys.stderr)
-        sys.exit(1)
+    _require_root("install")
+    raw = _read_config()
+    raw.setdefault("cloud", {})
+    raw["cloud"].setdefault("api_url", os.environ.get("SCREENWARDEN_API_URL", DEFAULT_API_URL))
+    raw["cloud"].setdefault("device_token", "")
+    # Off unless an earlier version already set it up with a password
+    raw.setdefault("dashboard", {"enabled": False, "port": 8080, "password_hash": ""})
+    raw["users"] = _choose_users(raw.get("users") or {}, args.child, replace_admin=bool(args.code))
 
-    print("screenwarden install")
-    print("====================")
+    pairing_error = None
+    if args.code:
+        print("Connecting to the parent page...")
+        try:
+            _pair(raw, args.code)
+        except RuntimeError as e:
+            pairing_error = e
 
-    username = _ask_child_username()
-    print("Now choose a new password for the parent's dashboard. Do not tell it to the child.")
-    password = getpass.getpass("New dashboard password: ")
-    password_hash = hashlib.sha256(password.encode()).hexdigest()
-
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _write_config(raw)
+    since = time.time()
+    _start_service()
+    paired = bool(raw["cloud"]["device_token"])
+    ok = _report(_wait_for_status(since, paired), paired)
+    if pairing_error:
+        print(f"[!!] {pairing_error}")
+        sys.exit(1)
+    print("Done." if ok else "Installed, but not everything works yet: see the lines marked [!!].")
 
-    CONFIG_FILE.write_text(DEFAULT_CONFIG.format(
-        username=username,
-        password_hash=password_hash,
-    ))
-    CONFIG_FILE.chmod(0o600)
-    print(f"Config written to {CONFIG_FILE}")
 
-    SERVICE_FILE.write_text(SYSTEMD_UNIT.format(exec_path=_daemon_path()))
-    subprocess.run(["systemctl", "daemon-reload"])
-    subprocess.run(["systemctl", "enable", "screenwarden"])
-    # Not "enable --now": that leaves a running daemon on the old settings
-    subprocess.run(["systemctl", "restart", "screenwarden"])
-    print("Service enabled and started.")
-    print(f"\nDashboard available at http://localhost:8080")
-    print(f"\nTo connect to the screenwarden cloud app, run:")
-    print(f"  sudo screenwarden register <CODE>")
-    print(f"(Get the code from https://screenwarden-cloud.onrender.com)")
+def cmd_children(args):
+    print("\n".join(_child_candidates()))
+
+
+def cmd_dashboard(args):
+    _require_root("dashboard")
+    raw = _read_config()
+    if not raw:
+        sys.exit("Error: run 'sudo screenwarden install' first.")
+    dashboard = raw.setdefault("dashboard", {})
+    if args.state == "on":
+        print("Choose a new password for the parent's dashboard. Do not tell it to the child.")
+        password = getpass.getpass("New dashboard password: ")
+        if not password:
+            sys.exit("Error: the password cannot be empty.")
+        dashboard["password_hash"] = hashlib.sha256(password.encode()).hexdigest()
+    dashboard["enabled"] = args.state == "on"
+    _write_config(raw)
+    subprocess.run(["systemctl", "restart", "screenwarden"], check=True)
+    if args.state == "on":
+        print(f"Dashboard: http://localhost:{dashboard.get('port', 8080)}")
+    else:
+        print("Dashboard turned off.")
 
 
 def cmd_status(args):
@@ -120,45 +236,11 @@ def cmd_status(args):
 
 
 def cmd_register(args):
-    if os.geteuid() != 0:
-        print("Error: 'screenwarden register' must be run as root (use sudo)", file=sys.stderr)
-        sys.exit(1)
-
+    _require_root("register")
     if not CONFIG_FILE.exists():
-        print(f"Error: config not found at {CONFIG_FILE}. Run 'sudo screenwarden install' first.",
-              file=sys.stderr)
-        sys.exit(1)
-
-    with open(CONFIG_FILE) as f:
-        raw = yaml.safe_load(f)
-
-    api_url = raw.get("cloud", {}).get("api_url", "https://screenwarden-cloud.onrender.com")
-    device_name = socket.gethostname()
-
-    from screenwarden.daemon.cloud_sync import CloudSync
-    cloud = CloudSync(api_url, "")
-
-    print(f"Registering device '{device_name}' with {api_url} ...")
-    try:
-        device_token = cloud.register(args.code, device_name)
-    except RuntimeError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        sys.exit(1)
-
-    # Write device_token back to config
-    if "cloud" not in raw:
-        raw["cloud"] = {}
-    raw["cloud"]["api_url"] = api_url
-    raw["cloud"]["device_token"] = device_token
-
-    with open(CONFIG_FILE, "w") as f:
-        yaml.dump(raw, f, default_flow_style=False)
-    CONFIG_FILE.chmod(0o600)
-
-    print(f"Device registered successfully.")
-    print(f"Restarting screenwarden daemon...")
-    subprocess.run(["systemctl", "restart", "screenwarden"])
-    print(f"Done. Cloud sync is now active.")
+        sys.exit(f"Error: config not found at {CONFIG_FILE}. Run 'sudo screenwarden install' first.")
+    args.child = None
+    cmd_install(args)
 
 
 def main():
@@ -166,7 +248,12 @@ def main():
     parser.add_argument("--version", action="version", version=version("screenwarden"))
     sub = parser.add_subparsers(dest="command")
 
-    sub.add_parser("install", help="Install and configure screenwarden")
+    install_parser = sub.add_parser("install", help="Set up or update the service, keeping its settings")
+    install_parser.add_argument("code", nargs="?", help="Pairing code from the parent page (e.g. SW-ABC123)")
+    install_parser.add_argument("--child", metavar="NAME", help="The account to limit")
+    sub.add_parser("children", help="List the accounts that could be the child's")
+    dashboard_parser = sub.add_parser("dashboard", help="Turn the local dashboard on or off")
+    dashboard_parser.add_argument("state", choices=["on", "off"])
     sub.add_parser("status", help="Show service status")
 
     register_parser = sub.add_parser("register", help="Register this device with the cloud app")
@@ -176,6 +263,10 @@ def main():
 
     if args.command == "install":
         cmd_install(args)
+    elif args.command == "children":
+        cmd_children(args)
+    elif args.command == "dashboard":
+        cmd_dashboard(args)
     elif args.command == "status":
         cmd_status(args)
     elif args.command == "register":
