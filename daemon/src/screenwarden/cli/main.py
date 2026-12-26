@@ -208,7 +208,8 @@ def _start_tray(username: str) -> str | None:
         if started.returncode != 0 or _run_as(username, "systemctl", "--user", "is-active", TRAY_UNIT).returncode != 0:
             return "it did not start now, log out and in again"
         if "org.kde.StatusNotifierWatcher" not in _run_as(username, "busctl", "--user", "--no-pager", "list").stdout:
-            return "this desktop shows no tray icons, turn on the AppIndicator extension"
+            return ("this desktop shows no tray icons. Install gnome-shell-extension-appindicator, "
+                    "turn on the AppIndicator extension, then log out and in again")
     except (KeyError, OSError, subprocess.TimeoutExpired) as e:
         return f"it did not start now ({e}), log out and in again"
     return None

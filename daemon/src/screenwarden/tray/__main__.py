@@ -25,6 +25,8 @@ from gi.repository import GLib, Gtk  # noqa: E402
 STATUS_DIR = Path("/run/screenwarden/users")
 ICONS = Path(__file__).resolve().parent / "icons"
 REFRESH_SECONDS = 10
+# The top bar misses a label that is set while the icon is still being added
+LABEL_AGAIN_MS = (1500, 5000)
 
 
 class Tray:
@@ -43,6 +45,7 @@ class Tray:
         # Rebuilding the menu would close it while someone reads it
         if view != self._shown:
             self._shown = view
+            was_hidden = self._indicator.get_status() == Indicator.IndicatorStatus.PASSIVE
             if view is None:
                 self._indicator.set_status(Indicator.IndicatorStatus.PASSIVE)
             else:
@@ -50,7 +53,17 @@ class Tray:
                 self._indicator.set_label(view.label, "00:00")
                 self._indicator.set_menu(self._menu(view))
                 self._indicator.set_status(Indicator.IndicatorStatus.ACTIVE)
+                if was_hidden:
+                    for delay in LABEL_AGAIN_MS:
+                        GLib.timeout_add(delay, self._send_label_again)
         return True  # keeps the timer running
+
+    def _send_label_again(self) -> bool:
+        if self._shown:
+            # Only a change is sent
+            self._indicator.set_label("", "00:00")
+            self._indicator.set_label(self._shown.label, "00:00")
+        return False  # once
 
     def _menu(self, view: View) -> Gtk.Menu:
         menu = Gtk.Menu()
