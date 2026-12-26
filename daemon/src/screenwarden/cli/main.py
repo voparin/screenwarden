@@ -201,7 +201,9 @@ def _start_tray(username: str) -> str | None:
         # The user's service manager knows the display, this process does not
         started = _run_as(
             username, "systemd-run", "--user", "--quiet", "--collect", f"--unit={TRAY_UNIT}",
-            "--property=PartOf=graphical-session.target", "/usr/bin/python3", "-I", program)
+            "--property=PartOf=graphical-session.target",
+            # A browser opened from the icon must survive the icon
+            "--property=KillMode=process", "/usr/bin/python3", "-I", program)
         time.sleep(2)
         if started.returncode != 0 or _run_as(username, "systemctl", "--user", "is-active", TRAY_UNIT).returncode != 0:
             return "it did not start now, log out and in again"
@@ -213,7 +215,7 @@ def _start_tray(username: str) -> str | None:
 
 
 def _start_trays(children: list[str]):
-    if subprocess.run(["/usr/bin/python3", "-c", TRAY_IMPORTS], capture_output=True).returncode != 0:
+    if subprocess.run(["/usr/bin/python3", "-I", "-c", TRAY_IMPORTS], capture_output=True).returncode != 0:
         print("[--] No tray icon: its packages are missing. Limits work without it.")
         return
     # Everyone else would see nothing
