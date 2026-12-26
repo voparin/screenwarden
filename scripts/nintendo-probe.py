@@ -17,10 +17,12 @@ control the parental settings: it is never printed, and --forget deletes it.
 """
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import re
+import select
 import stat
 import sys
 import tempfile
@@ -53,7 +55,10 @@ ALLOWED = {
 DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 REGULATION_KEYS = ("timerMode", "restrictionMode", "dailyRegulations", "eachDayOfTheWeekRegulations")
 MISSING = "hiányzik (a Nintendo nem küldte)"
+UNEXPECTED = "A Nintendo válasza nem a várt formájú, lehet, hogy megváltozott a szolgáltatás."
 MAX_LINK = 16_384
+PASTE_START, PASTE_END = b"\x1b[200~", b"\x1b[201~"
+QUIET_SECONDS = 0.3
 
 WRITE_FIELDS = """\
 Ami a beállításhoz kellene (a könyvtár forrásából; ez a program NEM hívja meg):
@@ -134,34 +139,84 @@ def forget_token():
 
 # --- login -------------------------------------------------------------------
 
-def read_hidden(prompt):
-    """Read a line without echo. getpass cannot: macOS cuts terminal lines at 1024 characters."""
+def set_signals(fd, on):
+    """Whether Ctrl+C sends a signal. Off while reading: asyncio would swallow the first one."""
+    mode = termios.tcgetattr(fd)
+    mode[3] = mode[3] | termios.ISIG if on else mode[3] & ~termios.ISIG
+    termios.tcsetattr(fd, termios.TCSANOW, mode)
+
+
+def drain(fd):
+    """Throw away input until it has been quiet, so no late part of a paste reaches the shell."""
+    while select.select([fd], [], [], QUIET_SECONDS)[0] and os.read(fd, 4096):
+        pass
+
+
+def read_line(fd):
+    """Read up to Enter. Line breaks inside a bracketed paste do not end the line."""
+    line, pasting = bytearray(), False
+    while char := os.read(fd, 1):
+        if char == b"\x03":
+            raise KeyboardInterrupt
+        if char in (b"\n", b"\r", b"\x04"):
+            if pasting:
+                continue
+            break
+        if char in (b"\x7f", b"\x08"):
+            del line[-1:]
+            continue
+        line += char
+        for marker, starts in ((PASTE_START, True), (PASTE_END, False)):
+            if line.endswith(marker):
+                del line[-len(marker):]
+                pasting = starts
+        if len(line) > MAX_LINK:  # no link is this long; keep only enough to see a marker
+            del line[:-len(PASTE_END)]
+    return line.decode(errors="replace").strip()
+
+
+@contextlib.contextmanager
+def hidden_prompt():
+    """Yield ask(prompt), and keep the terminal from echoing until the block ends.
+
+    getpass would not do: macOS cuts terminal lines at 1024 characters, and it
+    turns echo back on while the rest of a paste may still be arriving.
+    """
     try:
         fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
     except OSError:
         raise ProbeError("A belépéshez a Terminalból indítsd el a programot.") from None
+
+    def ask(prompt):
+        os.write(fd, prompt.encode())
+        set_signals(fd, False)
+        try:
+            line = read_line(fd)
+            drain(fd)
+        finally:
+            set_signals(fd, True)
+            os.write(fd, b"\n")
+        return line
+
     try:
         before = termios.tcgetattr(fd)
         hidden = termios.tcgetattr(fd)
-        hidden[3] &= ~(termios.ECHO | termios.ICANON | termios.ISIG)
+        hidden[3] &= ~(termios.ECHO | termios.ICANON)
         hidden[6][termios.VMIN], hidden[6][termios.VTIME] = 1, 0
-        line = bytearray()
+        hidden[6][termios.VSUSP] = bytes([os.fpathconf(fd, "PC_VDISABLE") & 0xFF])  # no Ctrl+Z
         try:
             termios.tcsetattr(fd, termios.TCSAFLUSH, hidden)
-            os.write(fd, prompt.encode())
-            while (char := os.read(fd, 1)) not in (b"\n", b"\r", b"\x04", b""):
-                if char == b"\x03":  # asyncio would swallow the first Ctrl+C signal
-                    raise KeyboardInterrupt
-                if char in (b"\x7f", b"\x08"):
-                    del line[-1:]
-                elif len(line) < MAX_LINK:
-                    line += char
+            os.write(fd, b"\x1b[?2004h")  # bracketed paste on
+            yield ask
         finally:
-            termios.tcsetattr(fd, termios.TCSAFLUSH, before)
-            os.write(fd, b"\n")
+            try:
+                set_signals(fd, False)
+                os.write(fd, b"\x1b[?2004l")
+                drain(fd)
+            finally:
+                termios.tcsetattr(fd, termios.TCSAFLUSH, before)
     finally:
         os.close(fd)
-    return line.decode(errors="replace").replace("\x1b[200~", "").replace("\x1b[201~", "").strip()
 
 
 def link_problem(link, login_url):
@@ -196,12 +251,17 @@ async def log_in(session, ask, open_browser):
         print(problem)
     try:
         await auth.async_complete_login(link)
-    except HttpException as error:
-        if auth.session_token is None and 400 <= error.status_code < 500 and error.status_code != 429:
+    except Exception as error:
+        if auth.session_token is not None:
+            raise ProbeError(f"{describe(error)}\nA belépésed viszont sikerült, és elmentettem: "
+                             "új link nem kell, csak indítsd újra a programot.") from None
+        if isinstance(error, HttpException) and 400 <= error.status_code < 500 and error.status_code != 429:
             raise ProbeError("A Nintendo nem fogadta el a linket: hibás vagy már lejárt. "
                              "Indítsd újra a programot, és másold ki frissen a linket.") from None
         raise
-    save_token(auth.session_token)
+    finally:
+        if auth.session_token is not None:  # the link works only once
+            save_token(auth.session_token)
     print("Sikerült a belépés, legközelebb nem kell.\n")
     return auth
 
@@ -210,7 +270,9 @@ async def resume(session, token):
     auth = Authenticator(session_token=token, client_session=session)
     try:
         await auth.async_complete_login(use_session_token=True)
-    except InvalidSessionTokenException:
+    except InvalidSessionTokenException as error:  # the library uses it for every HTTP 400
+        if error.message != "invalid_grant":
+            raise
         raise ProbeError("A mentett belépés lejárt vagy visszavonták. Töröld a --forget kapcsolóval, "
                          "aztán indítsd újra a programot, és lépj be megint.") from None
     return auth
@@ -293,7 +355,7 @@ def setting_lines(answer, played, now):
     extra = dig(device, "extraPlayingTime")
     extra_known = isinstance(device, dict) and "extraPlayingTime" in device
     unlimited = dig(extra, "inOneDay", "isInfinity") is True
-    bonus = number(dig(extra, "inOneDay", "duration")) or 0
+    bonus = 0 if extra is None else number(dig(extra, "inOneDay", "duration"))
     if unlimited:
         extra_text = "ma korlátlan"
     elif bonus:
@@ -301,7 +363,7 @@ def setting_lines(answer, played, now):
     elif not extra_known:
         extra_text = MISSING
     else:
-        extra_text = "nincs" if extra is None else "van, de a mértéke hiányzik"
+        extra_text = "nincs" if bonus == 0 else "van, de a mértéke hiányzik"
 
     bedtime_on = dig(today, "bedtime", "enabled")
     evening = clock_minutes(dig(today, "bedtime", "endingTime"))
@@ -320,6 +382,8 @@ def setting_lines(answer, played, now):
 
     if limit_on is None or bedtime_on is None or (limit_on and limit is None) or (bedtime_on and evening is None):
         left_text = "nem számolható, mert hiányzik hozzá adat"
+    elif limit is not None and bonus is None and not unlimited:
+        left_text = "nem számolható, mert az extra idő mértéke hiányzik"
     else:
         bounds = []
         if limit is not None and not unlimited:
@@ -406,12 +470,29 @@ def http_problem(error):
     return f"A Nintendo hibát jelzett (HTTP {error.status_code}{shown})."
 
 
-async def read(call, *args):
+def describe(error):
+    """A safe message for any exception. Its own text is never shown: it could hold a secret."""
+    if isinstance(error, ProbeError):
+        return str(error)
+    if isinstance(error, HttpException):
+        return http_problem(error)
+    if isinstance(error, aiohttp.ClientConnectorCertificateError):
+        return "Nem biztonságos a kapcsolat a Nintendóhoz (hibás tanúsítvány), ezért megszakítottam."
+    if isinstance(error, (aiohttp.ContentTypeError, json.JSONDecodeError, KeyError)):
+        return "A Nintendo érthetetlen választ küldött. Próbáld később."
+    if isinstance(error, (aiohttp.ClientError, TimeoutError)):
+        return ("Nem érem el a Nintendo szervereit, vagy megszakadt a kapcsolat. "
+                "Van internet? Ha igen, próbáld később.")
+    return f"Váratlan hiba: {type(error).__name__}."
+
+
+async def read(call, device_id, key, shape):
     """(answer, problem) for one console's data, so one failure does not hide the rest."""
     try:
-        return (await call(*args))["json"], None
-    except HttpException as error:
-        return None, http_problem(error)
+        answer = (await call(device_id))["json"]
+    except (HttpException, aiohttp.ClientError, TimeoutError) as error:
+        return None, describe(error)
+    return (answer, None) if isinstance(dig(answer, key), shape) else (None, UNEXPECTED)
 
 
 # --- main --------------------------------------------------------------------
@@ -432,7 +513,7 @@ async def show(auth, now, zone):
     except HttpException as error:
         raise ProbeError(none_linked if error.status_code == 404 else http_problem(error)) from None
     if not isinstance(dig(answer, "ownedDevices"), list):
-        raise ProbeError("A Nintendo válasza nem a várt formájú, lehet, hogy megváltozott a szolgáltatás.")
+        raise ProbeError(UNEXPECTED)
     devices = rows(answer, "ownedDevices")
     if not devices:
         raise ProbeError(none_linked)
@@ -445,8 +526,10 @@ async def show(auth, now, zone):
             print("A konzol azonosítója hiányzik, az adatai nem kérhetők le.\n")
             complete = False
             continue
-        summaries, played_problem = await read(api.async_get_device_daily_summaries, device_id)
-        settings, setting_problem = await read(api.async_get_device_parental_control_setting, device_id)
+        summaries, played_problem = await read(
+            api.async_get_device_daily_summaries, device_id, "dailySummaries", list)
+        settings, setting_problem = await read(
+            api.async_get_device_parental_control_setting, device_id, "parentalControlSetting", dict)
         played = number(dig(today_summary(summaries, now), "playingTime"))
         lines = ([f"Játékidő: nem sikerült lekérni. {played_problem}"] if played_problem
                  else played_lines(summaries, now))
@@ -459,32 +542,26 @@ async def show(auth, now, zone):
     return complete
 
 
-async def probe(ask=read_hidden, open_browser=webbrowser.open, connector=None, now=None):
+async def probe(prompt=hidden_prompt, open_browser=webbrowser.open, connector=None, now=None):
     zone = local_zone()
     token = load_token()
     async with open_session(connector) as session:
-        auth = await (resume(session, token) if token else log_in(session, ask, open_browser))
+        if token:
+            auth = await resume(session, token)
+        else:
+            with prompt() as ask:
+                auth = await log_in(session, ask, open_browser)
         return await show(auth, now or datetime.now(zone), zone)
 
 
-def run(**options):
-    """Exit code. Shows only messages written here: an exception's own text could hold a secret."""
+def run():
+    """Exit code. No traceback, see describe()."""
     try:
-        return 0 if asyncio.run(probe(**options)) else 1
-    except ProbeError as error:
-        message = str(error)
-    except HttpException as error:
-        message = http_problem(error)
-    except aiohttp.ClientConnectorCertificateError:
-        message = "Nem biztonságos a kapcsolat a Nintendóhoz (hibás tanúsítvány), ezért megszakítottam."
-    except (aiohttp.ClientConnectionError, TimeoutError):
-        message = "Nem érem el a Nintendo szervereit. Van internet? Ha igen, próbáld később."
-    except (aiohttp.ContentTypeError, json.JSONDecodeError):
-        message = "A Nintendo érthetetlen választ küldött. Próbáld később."
+        return 0 if asyncio.run(probe()) else 1
     except KeyboardInterrupt:
         message = "Megszakítva."
-    except Exception as error:  # noqa: BLE001 - no traceback, see the docstring
-        message = f"Váratlan hiba: {type(error).__name__}."
+    except Exception as error:  # noqa: BLE001
+        message = describe(error)
     print(message, file=sys.stderr)
     return 1
 

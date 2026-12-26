@@ -89,10 +89,16 @@ class FakeNintendo:
 
     def __init__(self, replies, certificate):
         self.replies, self.certificate, self.seen = replies, certificate, []
+        self.on_request = lambda path: None
 
     async def handle(self, request):
         self.seen.append((request.method, request.host, request.path))
+        self.on_request(request.path)
         status, body = self.replies.get(request.path, (404, {}))
+        if status == "drop":
+            request.transport.close()
+        if status == "text":
+            return web.Response(text=body)
         if status == 307:
             return web.Response(status=307, headers={"Location": body})
         return web.json_response(body, status=status,
@@ -148,8 +154,13 @@ class ProbeTest(unittest.TestCase):
     def reply(self, path, status, body):
         self.fake.replies[path] = (status, body)
 
-    def ask(self, _prompt):
-        return self.links.pop(0)
+    @contextlib.contextmanager
+    def prompt(self):
+        self.hidden = True
+        try:
+            yield lambda _prompt: self.links.pop(0)
+        finally:
+            self.hidden = False
 
     def good_link(self, url):
         state = parse_qs(urlsplit(url).query)["state"][0]
@@ -161,7 +172,7 @@ class ProbeTest(unittest.TestCase):
 
         async def probe_the_fake():
             async with self.fake.connector() as connector:
-                return await real_probe(self.ask, open_browser or self.good_link, connector, NOW)
+                return await real_probe(self.prompt, open_browser or self.good_link, connector, NOW)
 
         with mock.patch.object(probe, "probe", probe_the_fake), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -217,6 +228,36 @@ class ProbeTest(unittest.TestCase):
         self.assertIn("hibás vagy már lejárt", text)
         self.assertFalse(probe.token_path().exists())
 
+    def test_accepted_login_is_saved_when_a_later_step_fails(self):
+        for path, status, body in ((TOKEN, 503, {}), (TOKEN, 400, {"error": "invalid_request"}),
+                                   (TOKEN, "drop", {}), (TOKEN, 200, {}), ("/2.0.0/users/me", 500, {})):
+            with self.subTest(path=path, status=status):
+                self.fake.replies = answers()
+                self.reply(path, status, body)
+                code, text = self.run_probe()
+                self.assertEqual(code, 1)
+                self.assertIn("elmentettem", text)
+                self.assertEqual(probe.token_path().read_text(), SECRETS["session"])
+                self.fake.replies = answers()
+                code, text = self.run_probe(open_browser=lambda url: self.fail("asked to log in again"))
+                self.assertEqual(code, 0, text)
+                probe.forget_token()
+
+    def test_echo_stays_off_during_the_whole_login(self):
+        hidden = {}
+        self.fake.on_request = lambda path: hidden.setdefault(path, self.hidden)
+        self.assertEqual(self.run_probe()[0], 0)
+        self.assertTrue(hidden[SESSION_TOKEN] and hidden[TOKEN] and hidden["/2.0.0/users/me"], hidden)
+
+    def test_only_invalid_grant_means_expired(self):
+        probe.save_token(SECRETS["session"])
+        for error, expected in (("invalid_request", "HTTP 400"), ("update_required", "újabb alkalmazásverziót")):
+            self.reply(TOKEN, 400, {"error": error})
+            code, text = self.run_probe()
+            self.assertEqual(code, 1)
+            self.assertIn(expected, text)
+            self.assertNotIn("--forget", text)
+
     def test_expired_token(self):
         probe.save_token(SECRETS["session"])
         self.reply(TOKEN, 400, {"error": "invalid_grant"})
@@ -251,6 +292,35 @@ class ProbeTest(unittest.TestCase):
         self.assertIn("Játékidő: nem sikerült lekérni", text)
         self.assertIn("Napi limit: 2 óra", text)
         self.assertIn("a mai játékidő nem ismert", text)
+
+    def test_unexpected_answers_are_incomplete(self):
+        for path, status, body, expected in (
+                (DAILY, "text", "<html>", "Játékidő: nem sikerült"),
+                (DAILY, 200, {"dailySummaries": {}}, "Játékidő: nem sikerült"),
+                (DAILY, 200, [], "Játékidő: nem sikerült"),
+                (SETTING, "text", "<html>", "Beállítások: nem sikerült"),
+                (SETTING, 200, {"ownedDevice": {}}, "Beállítások: nem sikerült")):
+            with self.subTest(path=path, body=body):
+                self.fake.replies = answers()
+                self.reply(path, status, body)
+                code, text = self.run_probe()
+                self.assertEqual(code, 1)
+                self.assertIn(expected, text)
+                self.assertIn("nem a várt formájú", text)
+                self.assertNotIn("nincs mai adat", text)
+
+    def test_dropped_connection_or_timeout_does_not_hide_the_rest(self):
+        self.reply(DAILY, "drop", {})
+        code, text = self.run_probe()
+        self.assertEqual(code, 1)
+        self.assertIn("megszakadt a kapcsolat", text)
+        self.assertIn("Napi limit: 2 óra", text)
+        self.fake.replies = answers()
+        with mock.patch.object(Api, "async_get_device_parental_control_setting", side_effect=TimeoutError):
+            code, text = self.run_probe()
+        self.assertEqual(code, 1)
+        self.assertIn("Beállítások: nem sikerült", text)
+        self.assertIn("Mario Kart: 45 perc", text)
 
     def test_no_network_and_unexpected_errors(self):
         probe.save_token(SECRETS["session"])
@@ -317,6 +387,10 @@ class ProbeTest(unittest.TestCase):
             (setting(extra={"inOneDay": {"isInfinity": True}}), 75, "Hátralévő idő: 2 óra 30 perc"),
             (setting(regulation(900), extra={"inOneDay": {"duration": 90}, "bedtime": {"endTime": {"hour": 21, "minute": 0}}}),
              75, "Hátralévő idő: 3 óra 0 perc"),
+            (setting(extra={"bedtime": {"endTime": {"hour": 21, "minute": 0}}}), 75,
+             "Hátralévő idő: nem számolható, mert az extra idő mértéke hiányzik"),
+            (setting(regulation(None), extra={"bedtime": {"endTime": {"hour": 21, "minute": 0}}}), 75,
+             "Hátralévő idő: 3 óra 0 perc"),
             (setting(), None, "legfeljebb 2 óra 0 perc"),
             ({}, 75, "Napi limit: hiányzik"),
             ({}, 75, "Extra idő mára: hiányzik"),
@@ -337,7 +411,7 @@ class ProbeTest(unittest.TestCase):
                 self.assertEqual(probe.until_bedtime(now, evening, morning), expected)
 
     def test_no_data_today_is_not_shown_as_zero(self):
-        for answer in (None, {}, {"dailySummaries": [{"date": "2026-12-20", "playingTime": 5}]}):
+        for answer in ({"dailySummaries": []}, {"dailySummaries": [{"date": "2026-12-20", "playingTime": 5}]}):
             self.assertIn("nincs mai adat", probe.played_lines(answer, NOW)[0])
 
     def test_sync_time(self):
@@ -369,45 +443,93 @@ class ProbeTest(unittest.TestCase):
 
     # --- hidden input, on a real terminal
 
-    def type_into_prompt(self, typed):
-        """(what read_hidden() returned, everything the terminal showed)."""
-        code = ("import importlib.util, sys\n"
+    def type_into_prompt(self, *parts, body="r = ask('PROMPT')"):
+        """(what the child reported, everything the terminal showed). A number in `parts` is a pause.
+
+        After the prompt the child plays the shell: it counts the input that was left for it.
+        """
+        code = ("import importlib.util, hashlib, os, select, sys, termios, time\n"
                 f"s = importlib.util.spec_from_file_location('p', {str(SCRIPT)!r})\n"
                 "p = importlib.util.module_from_spec(s); s.loader.exec_module(p)\n"
-                "import asyncio\n"
-                "async def main(): return p.read_hidden('PROMPT')\n"
-                "try: r = asyncio.run(main())\n"
-                "except KeyboardInterrupt: r = 'INTERRUPTED'\n"
-                "import hashlib; print('GOT', len(r), hashlib.sha256(r.encode()).hexdigest()[:16])\n")
+                "before, r = termios.tcgetattr(0), ''\n"
+                "try:\n"
+                "    with p.hidden_prompt() as ask:\n"
+                f"        {body}\n"
+                "except (KeyboardInterrupt, RuntimeError) as e: r = type(e).__name__\n"
+                "restored = termios.tcgetattr(0) == before\n"
+                "left = b''\n"
+                "while select.select([0], [], [], 0.2)[0]: left += os.read(0, 4096)\n"
+                "print('GOT', len(r), hashlib.sha256(r.encode()).hexdigest()[:16], 'LEFT', len(left), restored)\n")
         pid, fd = pty.fork()
         if pid == 0:
             os.execv(sys.executable, [sys.executable, "-B", "-c", code])
         timer = threading.Timer(30, os.kill, (pid, 9))
         timer.start()
-        shown = b""
-        try:
-            while b"PROMPT" not in shown:
-                shown += os.read(fd, 4096)
-            for start in range(0, len(typed), 200):
-                os.write(fd, typed[start:start + 200])
-                time.sleep(0.01)
+        shown, asked = bytearray(), threading.Event()
+
+        def show():  # all the time, like a real terminal: restoring the mode waits until the output is read
             with contextlib.suppress(OSError):  # Linux reports the end as an error
                 while chunk := os.read(fd, 4096):
-                    shown += chunk
+                    shown.extend(chunk)
+                    if b"PROMPT" in shown:
+                        asked.set()
+
+        screen = threading.Thread(target=show)
+        screen.start()
+        try:
+            self.assertTrue(asked.wait(20))
+            time.sleep(0.05)
+            for part in parts:
+                if isinstance(part, float):
+                    time.sleep(part)
+                    continue
+                for start in range(0, len(part), 200):
+                    os.write(fd, part[start:start + 200])
+                    time.sleep(0.01)
         finally:
+            screen.join()  # ends with the child, which the timer limits
             timer.cancel()
             os.close(fd)
             os.waitpid(pid, 0)
         return shown.decode()
 
+    def assert_hidden(self, shown, result):
+        """The child got `result`; nothing was shown or left for the shell; the terminal is as before."""
+        self.assertIn(f"GOT {len(result)} {sha256(result.encode()).hexdigest()[:16]} LEFT 0 True", shown)
+        self.assertNotIn("abcdef", shown)
+        self.assertGreater(shown.rfind("\x1b[?2004l"), shown.rfind("\x1b[?2004h"))
+
     def test_long_paste_is_complete_and_never_shown(self):
         link = "npf-" + "abcdefghij" * 300
-        shown = self.type_into_prompt(b"\x1b[200~" + link.encode() + b"X\x7f\x1b[201~\r")
-        self.assertRegex(shown, rf"GOT {len(link)} {sha256(link.encode()).hexdigest()[:16]}")
-        self.assertNotIn("abcdef", shown)
+        paste = b"\x1b[200~" + link.encode() + b"\x1b[201~"
+        self.assert_hidden(self.type_into_prompt(paste + b"X\x7f\r"), link)
 
-    def test_ctrl_c_stops_at_once(self):
-        self.assertIn("GOT 11", self.type_into_prompt(b"abc\x03"))
+    def test_line_break_inside_a_paste(self):
+        link = "npf-" + "abcdefghij" * 50
+        paste = b"\x1b[200~" + link[:200].encode() + b"\r\n" + link[200:].encode() + b"\r\x1b[201~"
+        self.assert_hidden(self.type_into_prompt(paste, 0.1, b"\r"), link)
+        # a terminal without bracketed paste: the line ends early, the rest must vanish
+        self.assert_hidden(self.type_into_prompt(b"npf-1\rabcdefghij\r", 0.1, b"abcdefghij\r"), "npf-1")
+
+    def test_second_paste_after_enter(self):
+        paste = b"\x1b[200~abcdefghij\r\x1b[201~"
+        self.assert_hidden(self.type_into_prompt(b"npf-1\r", 0.1, paste, 0.1, paste), "npf-1")
+        # while the login request is running, and still arriving when it ends
+        self.assert_hidden(self.type_into_prompt(b"npf-1\r", 0.7, paste, 0.2, paste, 0.2, paste,
+                                                 body="r = ask('PROMPT'); time.sleep(0.6)"), "npf-1")
+
+    def test_terminal_is_restored_after_an_error_or_ctrl_c(self):
+        self.assert_hidden(self.type_into_prompt(b"abcdef\x03", 0.1, b"abcdef\r"), "KeyboardInterrupt")
+        self.assert_hidden(self.type_into_prompt(b"\x1b[200~abcdef\x03", 0.1, b"abcdef\r"), "KeyboardInterrupt")
+        self.assert_hidden(self.type_into_prompt(b"npf\r", 0.1, b"abcdef\r",
+                                                 body="ask('PROMPT'); raise RuntimeError"), "RuntimeError")
+        # Ctrl+C as a signal, while a request is running
+        self.assert_hidden(self.type_into_prompt(b"npf\r", 0.6, b"\x03", 0.1, b"abcdef\r",
+                                                 body="ask('PROMPT'); time.sleep(20)"), "KeyboardInterrupt")
+
+    def test_too_long_input_is_not_a_link(self):
+        shown = self.type_into_prompt(b"abcdefghij" * 2000 + b"\r")
+        self.assertRegex(shown, r"GOT \d{1,4} \w+ LEFT 0 True")
 
 
 if __name__ == "__main__":
