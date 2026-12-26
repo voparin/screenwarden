@@ -23,7 +23,7 @@ SCRIPT = Path(__file__).with_name("get-screenwarden.sh")
 UNIT = "/etc/systemd/system/screenwarden.service"
 CONFIG = "/etc/screenwarden/config.yaml"
 LEFTOVERS = (f"ls -d /opt/screenwarden /etc/screenwarden /var/lib/screenwarden /run/screenwarden {UNIT} "
-             "/usr/local/bin/screenwarden* 2>/dev/null")
+             "/etc/xdg/autostart/screenwarden* /usr/local/bin/screenwarden* 2>/dev/null")
 
 
 class FakeCloud(BaseHTTPRequestHandler):
@@ -80,6 +80,9 @@ def uninstall():
 
 def main():
     sh("sudo useradd -m -s /bin/bash kid")
+    # Makes the runner look like a desktop computer
+    sh("sudo apt-get update -qq && sudo apt-get install -y -qq xvfb dbus-x11 >/dev/null")
+    sh("sudo mkdir -p /usr/share/xsessions /etc/xdg/autostart && sudo touch /usr/share/xsessions/test.desktop")
     candidates = "sudo /opt/screenwarden/bin/screenwarden children"
 
     # One command, no questions
@@ -89,6 +92,17 @@ def main():
     assert ("tok", "kid") in FakeCloud.synced
     assert "ExecStart=/opt/screenwarden/bin/screenwarden-daemon" in sh(f"cat {UNIT}")
     assert sh("ss -Hltn 'sport = :8080'") == "", "the dashboard should be off"
+
+    # The tray icon: the child sees their own time, an admin the child's, others nothing
+    entry = sh("cat /etc/xdg/autostart/screenwarden-tray.desktop")
+    tray = entry.split("Exec=")[1].splitlines()[0]
+    sh("sudo useradd -m -s /bin/bash guest")
+    seen = {user: sh(f"sudo -H -u {user} xvfb-run -a dbus-run-session -- {tray} --check")
+            for user in ("kid", "guest", "runner")}
+    sh("sudo userdel -r guest", check=False)
+    assert "Mára maradt: 2 óra 0 perc" in seen["kid"] and "parent_page=None" in seen["kid"]
+    assert seen["guest"].strip().splitlines()[-1] == "None"
+    assert "'kid'" in seen["runner"] and API in seen["runner"]
 
     # Update keeps the settings
     config = sh(f"sudo cat {CONFIG}")

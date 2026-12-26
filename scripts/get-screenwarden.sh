@@ -44,7 +44,7 @@ uninstall() {
     fi
   done
   rm -rf "$VENV" /etc/screenwarden /var/lib/screenwarden /run/screenwarden
-  rm -f "$UNIT"
+  rm -f "$UNIT" /etc/xdg/autostart/screenwarden-tray.desktop
   systemctl daemon-reload
   log "screenwarden has been uninstalled."
 }
@@ -77,6 +77,19 @@ install_package() {
 }
 
 has_terminal() { { : </dev/tty; } 2>/dev/null; }
+
+# The tray icon needs GTK bindings for the system Python. Optional: limits work without it.
+install_tray_packages() {
+  compgen -G "/usr/share/xsessions/*" >/dev/null || compgen -G "/usr/share/wayland-sessions/*" >/dev/null || return 0
+  /usr/bin/python3 -c 'import gi; gi.require_version("AyatanaAppIndicator3", "0.1")' &>/dev/null && return 0
+  if command -v apt-get &>/dev/null; then
+    log "Installing what the tray icon needs..."
+    apt-get update -qq </dev/null || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+      python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 </dev/null >/dev/null && return 0
+  fi
+  log "No tray icon: could not install it here. Everything else works without it."
+}
 
 # Sets CHILD when there are several accounts to choose from. With one, or with
 # a child already set up, "screenwarden install" needs no help.
@@ -115,6 +128,7 @@ main() {
 
   check_python
   install_package
+  install_tray_packages
   choose_child
 
   local options=()

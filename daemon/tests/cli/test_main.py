@@ -1,5 +1,6 @@
 import hashlib
 from importlib.metadata import version
+from pathlib import Path
 
 import pytest
 import yaml
@@ -59,6 +60,7 @@ def computer(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_is_admin", lambda name: c.accounts.get(name, False))
     monkeypatch.setattr(cli, "_child_candidates", lambda: [n for n, admin in c.accounts.items() if not admin])
     monkeypatch.setattr(cli, "_start_service", lambda: None)
+    monkeypatch.setattr(cli, "TRAY_AUTOSTART", tmp_path / "autostart" / "tray.desktop")
     monkeypatch.setattr(cli, "_wait_for_status", wait)
     monkeypatch.setattr(CloudSync, "register", register)
     return c
@@ -154,3 +156,12 @@ def test_dashboard_can_be_turned_on_with_a_password(computer, monkeypatch):
     dashboard = yaml.safe_load(computer.config.read_text())["dashboard"]
     assert dashboard["enabled"] is True
     assert dashboard["password_hash"] == hashlib.sha256(b"secret").hexdigest()
+
+
+def test_tray_starts_at_login_on_a_desktop(computer):
+    cli.TRAY_AUTOSTART.parent.mkdir()
+    computer.install("SW-ABC123")
+    entry = cli.TRAY_AUTOSTART.read_text()
+    program = entry.split("Exec=/usr/bin/python3 -I ")[1].splitlines()[0]
+    icon = entry.split("Icon=")[1].splitlines()[0]
+    assert Path(program).is_file() and Path(icon).is_file()

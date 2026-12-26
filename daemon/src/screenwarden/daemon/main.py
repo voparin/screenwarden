@@ -1,6 +1,8 @@
+import grp
 import json
 import logging
 import os
+import pwd
 import signal
 import threading
 import time
@@ -23,6 +25,7 @@ logger = logging.getLogger(__name__)
 DB_PATH = "/var/lib/screenwarden/usage.db"
 CONFIG_PATH = "/etc/screenwarden/config.yaml"
 STATUS_PATH = "/run/screenwarden/status.json"
+TRAY_DIR = "/run/screenwarden/users"
 TICK_SECONDS = 30
 
 
@@ -164,6 +167,7 @@ def run():
                     logger.exception("Unexpected error in cloud sync — continuing with local config")
 
             _write_status(trackers, db, today, cloud_ok_at)
+            _write_tray_statuses(trackers, db, today, config.cloud.api_url if cloud else None)
 
         except Exception:
             logger.exception("Unhandled error in daemon loop")
@@ -197,6 +201,50 @@ def _write_status(trackers: dict[str, Tracker], db: Database, today: date, cloud
         os.replace(f"{path}.new", path)
     except OSError as e:
         logger.warning("Could not write %s: %s", path, e)
+
+
+def _admin_gid() -> int:
+    for name in ("sudo", "wheel"):
+        try:
+            return grp.getgrnam(name).gr_gid
+        except KeyError:
+            continue
+    return 0
+
+
+def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date, parent_page: str | None):
+    """One file per child for the tray icon, readable by that child and by admins only."""
+    directory = Path(TRAY_DIR)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        for old in directory.iterdir():
+            if old.stem not in trackers:
+                old.unlink()
+    except OSError as e:
+        logger.warning("Could not prepare %s: %s", directory, e)
+        return
+    for username, tracker in trackers.items():
+        used = db.get_usage_today(username, today)
+        limit = tracker._config.daily_limit_seconds + db.get_granted_seconds(username, today)
+        status = {
+            "updated_at": time.time(),
+            "state": tracker.state.name,
+            "used_seconds": used,
+            "remaining_seconds": max(0, limit - used),
+            "until_lock_seconds": max(0, limit + tracker._config.grace_seconds - used),
+            "parent_page": parent_page,
+        }
+        path = directory / f"{username}.json"
+        new = directory / f"{username}.new"
+        try:
+            fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(status, f)
+            os.chown(new, pwd.getpwnam(username).pw_uid, _admin_gid())
+            os.chmod(new, 0o440)
+            os.replace(new, path)
+        except (OSError, KeyError) as e:
+            logger.warning("Could not write %s: %s", path, e)
 
 
 def _handle_state_change(

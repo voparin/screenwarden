@@ -18,6 +18,7 @@ CONFIG_DIR = Path("/etc/screenwarden")
 CONFIG_FILE = CONFIG_DIR / "config.yaml"
 DATA_DIR = Path("/var/lib/screenwarden")
 SERVICE_FILE = Path("/etc/systemd/system/screenwarden.service")
+TRAY_AUTOSTART = Path("/etc/xdg/autostart/screenwarden-tray.desktop")
 STATUS_FILE = Path("/run/screenwarden/status.json")
 
 SYSTEMD_UNIT = """\
@@ -33,6 +34,16 @@ RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
+"""
+
+TRAY_DESKTOP_ENTRY = """\
+[Desktop Entry]
+Type=Application
+Name=ScreenWarden
+Comment=Shows the screen time left today
+Exec=/usr/bin/python3 -I {tray}
+Icon={icon}
+NoDisplay=true
 """
 
 DEFAULT_LIMITS = {"daily_limit_minutes": 120, "warning_minutes": 5, "grace_minutes": 5}
@@ -140,6 +151,15 @@ def _start_service():
     subprocess.run(["systemctl", "restart", "screenwarden"], check=True)
 
 
+def _install_tray():
+    """Starts the icon at every login. It shows nothing to users who are not involved."""
+    if not TRAY_AUTOSTART.parent.is_dir():
+        return  # no desktop on this computer
+    tray = Path(__file__).resolve().parent.parent / "tray"
+    TRAY_AUTOSTART.write_text(TRAY_DESKTOP_ENTRY.format(tray=tray / "__main__.py", icon=tray / "icons" / "ok.svg"))
+    TRAY_AUTOSTART.chmod(0o644)
+
+
 def _wait_for_status(since: float, paired: bool) -> dict | None:
     """The daemon's first status after `since`, with the cloud reached if paired."""
     status = None
@@ -198,6 +218,7 @@ def cmd_install(args):
     _write_config(raw)
     since = time.time()
     _start_service()
+    _install_tray()
     paired = bool(raw["cloud"]["device_token"])
     ok = _report(_wait_for_status(since, paired), paired)
     if pairing_error:

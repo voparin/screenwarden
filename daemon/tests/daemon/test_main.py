@@ -11,6 +11,12 @@ from screenwarden.daemon.tracker import Tracker
 LIMITS = {"daily_limit_minutes": 30, "warning_minutes": 5, "grace_minutes": 5}
 
 
+@pytest.fixture(autouse=True)
+def tray_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(daemon_main, "TRAY_DIR", str(tmp_path / "tray"))
+    return tmp_path / "tray"
+
+
 class StopLoop(BaseException):
     pass
 
@@ -109,3 +115,27 @@ def test_locks_again_every_tick_until_extra_time_is_granted(tmp_path):
         daemon_main.run()
 
     assert locks_per_tick == [0, 1, 1, 1, 0, 0]
+
+
+def test_tray_file_is_only_for_the_child_and_admins(tmp_path, tray_dir, monkeypatch):
+    tray_dir.mkdir()
+    (tray_dir / "former.json").write_text("{}")
+    db = daemon_main.Database(str(tmp_path / "usage.db"))
+    db.init_schema()
+    today = datetime.now().date()
+    tracker = Tracker("alex", db, daemon_main.UserConfig(60, 5, 5))
+    db.add_usage_seconds("alex", today, 600)
+    owners = []
+    monkeypatch.setattr(daemon_main.pwd, "getpwnam", lambda name: type("U", (), {"pw_uid": 1001}))
+    monkeypatch.setattr(daemon_main, "_admin_gid", lambda: 27)
+    monkeypatch.setattr(daemon_main.os, "chown", lambda path, uid, gid: owners.append((uid, gid)))
+
+    daemon_main._write_tray_statuses({"alex": tracker}, db, today, "https://parents")
+
+    assert [p.name for p in tray_dir.iterdir()] == ["alex.json"]
+    assert owners == [(1001, 27)]
+    assert (tray_dir / "alex.json").stat().st_mode & 0o777 == 0o440
+    status = json.loads((tray_dir / "alex.json").read_text())
+    assert status["remaining_seconds"] == 3000
+    assert status["until_lock_seconds"] == 3300
+    db.close()
