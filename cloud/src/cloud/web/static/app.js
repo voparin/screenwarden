@@ -425,7 +425,7 @@ async function startPairing() {
     const { code, expires_in_seconds } = await api("POST", "/devices/pairing-code");
     if (pairing !== current) return;
     $("#pair-code").textContent = code;
-    $("#pair-command").textContent = `sudo screenwarden register ${code}`;
+    $("#pair-command").textContent = `curl -fsSL ${location.origin}/install.sh | sudo bash -s -- ${code}`;
     const expiresAt = Date.now() + expires_in_seconds * 1000;
 
     const tick = () => {

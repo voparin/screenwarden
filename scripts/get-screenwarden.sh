@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # screenwarden install/update/uninstall script
-# Usage:
-#   Install/update: curl -fsSL https://raw.githubusercontent.com/voparin/screenwarden/main/scripts/get-screenwarden.sh | sudo bash
-#   Uninstall:      curl -fsSL https://raw.githubusercontent.com/voparin/screenwarden/main/scripts/get-screenwarden.sh | sudo bash -s -- --uninstall
+# Usage (the parent page shows the first line with a fresh code):
+#   Install and connect: curl -fsSL https://screenwarden-cloud.onrender.com/install.sh | sudo bash -s -- SW-XXXXXX
+#   Update:              curl -fsSL https://screenwarden-cloud.onrender.com/install.sh | sudo bash
+#   Uninstall:           curl -fsSL https://screenwarden-cloud.onrender.com/install.sh | sudo bash -s -- --uninstall
+#
+# cloud/src/cloud/web/install.sh is a copy of scripts/get-screenwarden.sh; a test
+# keeps the two the same.
 #
 # Installs into its own virtualenv, because current distros don't allow pip to
 # install into the system Python (PEP 668).
@@ -39,7 +43,7 @@ uninstall() {
       rm -f "$BIN_DIR/$name"
     fi
   done
-  rm -rf "$VENV" /etc/screenwarden /var/lib/screenwarden
+  rm -rf "$VENV" /etc/screenwarden /var/lib/screenwarden /run/screenwarden
   rm -f "$UNIT"
   systemctl daemon-reload
   log "screenwarden has been uninstalled."
@@ -72,32 +76,51 @@ install_package() {
   log "Installed version $("$VENV/bin/python" -c 'from importlib.metadata import version; print(version("screenwarden"))')."
 }
 
+has_terminal() { { : </dev/tty; } 2>/dev/null; }
+
+# Sets CHILD when there are several accounts to choose from. With one, or with
+# a child already set up, "screenwarden install" needs no help.
+CHILD=
+choose_child() {
+  [[ ! -f "$CONFIG" ]] || return 0
+  local names i reply
+  mapfile -t names < <("$VENV/bin/screenwarden" children)
+  (( ${#names[@]} > 1 )) || return 0
+  has_terminal || err "Several accounts could be the child's: ${names[*]}. Run in a terminal to choose."
+
+  log "Whose screen time should be limited?"
+  for i in "${!names[@]}"; do
+    echo "  $((i + 1))) ${names[i]}"
+  done
+  # stdin is this script when piped from curl, so ask on the terminal. The read
+  # has to come from this shell: when piped, sudo starts it in the background
+  # of its terminal, where a child process doing it would stay stopped.
+  while true; do
+    read -rp "[screenwarden] Number (1-${#names[@]}): " reply </dev/tty || err "No answer."
+    if [[ "$reply" =~ ^[1-9][0-9]?$ ]] && (( reply <= ${#names[@]} )); then
+      CHILD="${names[reply - 1]}"
+      return 0
+    fi
+  done
+}
+
 main() {
   [[ "$(id -u)" -eq 0 ]] || err "This script must be run as root. Use: sudo bash"
-  if [[ "${1:-}" == "--uninstall" ]]; then
+  local code="${1:-}"
+  if [[ "$code" == "--uninstall" ]]; then
     uninstall
     return
   fi
+  [[ -z "$code" || "$code" =~ ^SW-[A-Z0-9]+$ ]] || err "'$code' is not a pairing code. It looks like SW-ABC123."
 
   check_python
   install_package
+  choose_child
 
-  if [[ -f "$CONFIG" && -f "$UNIT" ]]; then
-    sed -i "s|^ExecStart=.*|ExecStart=$VENV/bin/screenwarden-daemon|" "$UNIT"
-    systemctl daemon-reload
-    systemctl restart screenwarden
-    log "Updated. screenwarden is running."
-  elif { : </dev/tty; } 2>/dev/null; then
-    # stdin is this script when piped from curl, so ask on the terminal
-    # When piped, sudo starts this shell in the background of its terminal and
-    # brings it forward on the first read. That read has to come from the shell
-    # itself: a child process doing it would stay stopped.
-    local _
-    read -rp "[screenwarden] Press Enter to start the setup: " _ </dev/tty
-    PATH="$VENV/bin:$PATH" "$VENV/bin/screenwarden" install </dev/tty
-  else
-    err "No terminal to ask for the settings. Finish with: sudo $BIN_DIR/screenwarden install"
-  fi
+  local options=()
+  [[ -z "$code" ]] || options+=("$code")
+  [[ -z "$CHILD" ]] || options+=(--child "$CHILD")
+  "$VENV/bin/screenwarden" install ${options[@]+"${options[@]}"} </dev/null
 }
 
 # Runs only once the whole script has been read from the pipe

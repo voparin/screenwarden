@@ -32,6 +32,14 @@ def mount_web(app: FastAPI) -> None:
     app.mount("/static", RevalidatedStaticFiles(directory=WEB_DIR / "static"), name="static")
     mount_android(app)
 
+    @app.api_route("/install.sh", methods=["GET", "HEAD"], include_in_schema=False)
+    def install_script():
+        return FileResponse(
+            WEB_DIR / "install.sh",
+            media_type="text/plain; charset=utf-8",
+            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"},
+        )
+
     @app.get("/", include_in_schema=False)
     def index():
         return FileResponse(WEB_DIR / "index.html", headers=PAGE_HEADERS)

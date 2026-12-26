@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from unittest.mock import patch
 
@@ -15,7 +16,7 @@ class StopLoop(BaseException):
 
 
 @pytest.mark.parametrize("first_result", [
-    SyncResult(config={"jakob": LIMITS}),
+    SyncResult(ok=True, config={"jakob": LIMITS}),
     SyncResult(commands=[{"type": "config_change", "username": "jakob", "payload": LIMITS}]),
 ])
 def test_cloud_limit_is_enforced_and_survives_config_reload(tmp_path, first_result):
@@ -36,6 +37,7 @@ def test_cloud_limit_is_enforced_and_survives_config_reload(tmp_path, first_resu
     with (
         patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
         patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+        patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "run" / "status.json")),
         patch.object(daemon_main, "Tracker", RecordingTracker),
         patch.object(daemon_main.uvicorn, "run"),
         patch.object(daemon_main.signal, "signal"),
@@ -47,6 +49,27 @@ def test_cloud_limit_is_enforced_and_survives_config_reload(tmp_path, first_resu
         daemon_main.run()
 
     assert limits == [120, 30, 30]
+    status_path = tmp_path / "run" / "status.json"
+    status = json.loads(status_path.read_text())
+    assert status["users"]["jakob"]["daily_limit_minutes"] == 30
+    assert bool(status["cloud_ok_at"]) == first_result.ok
+    assert status_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_dashboard_can_be_off(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("dashboard: {enabled: false}\nusers: {}\n")
+    with (
+        patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
+        patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+        patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
+        patch.object(daemon_main.uvicorn, "run") as run,
+        patch.object(daemon_main.signal, "signal"),
+        patch.object(daemon_main.time, "sleep", side_effect=StopLoop),
+        pytest.raises(StopLoop),
+    ):
+        daemon_main.run()
+    run.assert_not_called()
 
 
 def test_locks_again_every_tick_until_extra_time_is_granted(tmp_path):
@@ -72,6 +95,7 @@ def test_locks_again_every_tick_until_extra_time_is_granted(tmp_path):
 
     with (
         patch.object(daemon_main, "DB_PATH", db_path),
+        patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
         patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
         patch.object(daemon_main.uvicorn, "run"),
         patch.object(daemon_main.signal, "signal"),
