@@ -28,6 +28,10 @@ class SessionDetector:
         A session left behind with "switch user", or a locked one, takes none
         of the child's time. If loginctl tells nothing, it counts as in use.
         """
+        return bool(self.get_sessions_in_use())
+
+    def get_sessions_in_use(self) -> list[str]:
+        in_use = []
         for session_id in self.get_session_ids():
             props = self._session_properties(session_id)
             if (
@@ -36,8 +40,8 @@ class SessionDetector:
                 and props.get("Class", "user") == "user"
                 and props.get("LockedHint", "no") == "no"
             ):
-                return True
-        return False
+                in_use.append(session_id)
+        return in_use
 
     def get_session_ids(self) -> list[str]:
         # A user can have several sessions (desktop, SSH, and on newer systemd

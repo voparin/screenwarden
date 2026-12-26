@@ -1,18 +1,35 @@
 import json
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 import screenwarden.daemon.main as daemon_main
 from screenwarden.daemon.cloud_sync import SyncResult
-from screenwarden.daemon.tracker import Tracker
+from screenwarden.daemon.config import UserConfig
+from screenwarden.daemon.tracker import Tracker, TrackerState
 
 LIMITS = {"daily_limit_minutes": 30, "warning_minutes": 5, "grace_minutes": 5}
 
 
 class StopLoop(BaseException):
     pass
+
+
+class FakeTime:
+    """Sleeping moves the clock; the daemon is stopped at `end`."""
+
+    def __init__(self, end, on_sleep=lambda now: None):
+        self.now, self.end, self.on_sleep = 0.0, end, on_sleep
+
+    def sleep(self, seconds):
+        self.now += seconds
+        if self.now >= self.end:
+            raise StopLoop
+        self.on_sleep(self.now)
+
+    def patch(self):
+        return patch.multiple(daemon_main.time, sleep=self.sleep, monotonic=lambda: self.now)
 
 
 @pytest.mark.parametrize("first_result", [
@@ -41,7 +58,7 @@ def test_cloud_limit_is_enforced_and_survives_config_reload(tmp_path, first_resu
         patch.object(daemon_main, "Tracker", RecordingTracker),
         patch.object(daemon_main.uvicorn, "run"),
         patch.object(daemon_main.signal, "signal"),
-        patch.object(daemon_main.time, "sleep", side_effect=[None, None, StopLoop]),
+        FakeTime(end=90).patch(),
         patch.object(daemon_main.SessionDetector, "is_active", return_value=False),
         patch.object(daemon_main.CloudSync, "sync", side_effect=results),
         pytest.raises(StopLoop),
@@ -65,47 +82,54 @@ def test_dashboard_can_be_off(tmp_path):
         patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
         patch.object(daemon_main.uvicorn, "run") as run,
         patch.object(daemon_main.signal, "signal"),
-        patch.object(daemon_main.time, "sleep", side_effect=StopLoop),
+        FakeTime(end=30).patch(),
         pytest.raises(StopLoop),
     ):
         daemon_main.run()
     run.assert_not_called()
 
 
-def test_locks_again_every_tick_until_extra_time_is_granted(tmp_path):
+def test_locks_again_within_seconds_until_extra_time_is_granted(tmp_path):
     config_path = tmp_path / "config.yaml"
     config_path.write_text(
         "users: {jakob: {daily_limit_minutes: 1, warning_minutes: 0, grace_minutes: 0}}\n"
     )
     db_path = str(tmp_path / "usage.db")
-    locks_per_tick = []
-    sessions = {"ids": ["2"]}
+    locks = []
 
-    def end_of_tick(_):
-        locks_per_tick.append(lock.call_count)
-        lock.reset_mock()
-        tick = len(locks_per_tick)
-        sessions["ids"] = [] if tick == 4 else ["2"]  # logged out for one tick
-        if tick == 5:
+    def on_sleep(now):
+        if now == 90:
             db = daemon_main.Database(db_path)
             db.add_time_grant("jakob", datetime.now(), 600, None)
             db.close()
-        if tick == 6:
-            raise StopLoop
 
+    clock = FakeTime(end=150, on_sleep=on_sleep)
     with (
         patch.object(daemon_main, "DB_PATH", db_path),
         patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
         patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
         patch.object(daemon_main.uvicorn, "run"),
         patch.object(daemon_main.signal, "signal"),
-        patch.object(daemon_main.time, "sleep", side_effect=end_of_tick),
-        patch.object(daemon_main.SessionDetector, "get_session_ids", lambda self: sessions["ids"]),
-        patch.object(daemon_main.SessionDetector, "is_active", lambda self: bool(sessions["ids"])),
+        clock.patch(),
+        # Nobody at the screen for a while
+        patch.object(daemon_main.SessionDetector, "is_active", lambda self: not 45 < clock.now < 75),
         patch.object(daemon_main.Enforcer, "send_desktop_notification"),
-        patch.object(daemon_main.Enforcer, "lock_sessions") as lock,
+        patch.object(daemon_main.Enforcer, "enforce_lock", lambda self, detector: locks.append(clock.now)),
         pytest.raises(StopLoop),
     ):
         daemon_main.run()
 
-    assert locks_per_tick == [0, 1, 1, 1, 0, 0]
+    # One minute is used up at the second tick, at 30 s; the grant counts from 90 s
+    assert sorted(set(locks)) == [30, 33, 36, 39, 42, 45, 75, 78, 81, 84, 87, 90]
+
+
+@pytest.mark.parametrize("state, limits, text", [
+    (TrackerState.WARNING, (60, 10, 5),
+     "Your screen time for today runs out in 10 minutes. The screen locks 5 minutes after that."),
+    (TrackerState.WARNING, (60, 1, 0), "Your screen time for today runs out in 1 minute. The screen locks then."),
+    (TrackerState.GRACE, (60, 5, 2), "Your screen will lock in 2 minutes. Save your work."),
+])
+def test_notifications_say_the_configured_times(state, limits, text):
+    enforcer = MagicMock()
+    daemon_main._handle_state_change(state, TrackerState.OK, enforcer, UserConfig(*limits))
+    assert enforcer.send_desktop_notification.call_args.args[1] == text
