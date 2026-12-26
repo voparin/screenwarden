@@ -70,10 +70,16 @@ class Tray:
 
     def _send_label_again(self) -> bool:
         if self._shown:
-            # Only a change is sent
             self._indicator.set_label("", "00:00")
-            self._indicator.set_label(self._shown.label, "00:00")
+            # On its own: set together, only the last one is sent, and the bar
+            # ignores a label equal to the one it has
+            GLib.timeout_add(500, self._restore_label)
         return False  # once
+
+    def _restore_label(self) -> bool:
+        if self._shown:
+            self._indicator.set_label(self._shown.label, "00:00")
+        return False
 
     def _menu(self, view: View) -> Gtk.Menu:
         menu = Gtk.Menu()
