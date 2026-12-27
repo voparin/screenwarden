@@ -427,6 +427,7 @@ class ProbeTest(unittest.TestCase):
         probe.save_token(SECRETS["session"])
         other = probe.token_path().with_name("other")
         other.write_text("keep")
+        other.with_name(".nintendo-half").write_text(SECRETS["session"])  # killed while saving
         self.assertIn("Töröltem", probe.forget_token())
         self.assertEqual(os.listdir(other.parent), ["other"])
 
@@ -448,7 +449,9 @@ class ProbeTest(unittest.TestCase):
 
         After the prompt the child plays the shell: it counts the input that was left for it.
         """
-        code = ("import importlib.util, hashlib, os, select, sys, termios, time\n"
+        code = ("import importlib.util, hashlib, os, select, signal, sys, termios, time\n"
+                # A shell starts background jobs with Ctrl+C ignored, and that is inherited
+                "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
                 f"s = importlib.util.spec_from_file_location('p', {str(SCRIPT)!r})\n"
                 "p = importlib.util.module_from_spec(s); s.loader.exec_module(p)\n"
                 "before, r = termios.tcgetattr(0), ''\n"
@@ -526,6 +529,19 @@ class ProbeTest(unittest.TestCase):
         # Ctrl+C as a signal, while a request is running
         self.assert_hidden(self.type_into_prompt(b"npf\r", 0.6, b"\x03", 0.1, b"abcdef\r",
                                                  body="ask('PROMPT'); time.sleep(20)"), "KeyboardInterrupt")
+
+    def test_terminal_is_restored_when_killed(self):
+        for name in ("SIGTERM", "SIGHUP"):
+            with self.subTest(name):
+                self.assert_hidden(self.type_into_prompt(
+                    b"npf\r", 0.1, b"abcdef\r",
+                    body=f"ask('PROMPT'); os.kill(os.getpid(), signal.{name}); time.sleep(20)"),
+                    "KeyboardInterrupt")
+
+    def test_ctrl_backslash_and_ctrl_z_do_nothing(self):
+        self.assert_hidden(self.type_into_prompt(b"npf\r", 0.6, b"\x1c\x1a", 0.1, b"abcdef\r",
+                                                 body="ask('PROMPT'); time.sleep(1.5); raise RuntimeError"),
+                           "RuntimeError")
 
     def test_too_long_input_is_not_a_link(self):
         shown = self.type_into_prompt(b"abcdefghij" * 2000 + b"\r")

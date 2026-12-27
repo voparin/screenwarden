@@ -23,6 +23,7 @@ import logging
 import os
 import re
 import select
+import signal
 import stat
 import sys
 import tempfile
@@ -129,6 +130,8 @@ def save_token(token):
 
 
 def forget_token():
+    for leftover in token_path().parent.glob(".nintendo-*"):  # from a save that was killed halfway
+        leftover.unlink(missing_ok=True)
     try:
         token_path().unlink()
     except FileNotFoundError:
@@ -175,6 +178,10 @@ def read_line(fd):
     return line.decode(errors="replace").strip()
 
 
+def interrupt(_number, _frame):
+    raise KeyboardInterrupt
+
+
 @contextlib.contextmanager
 def hidden_prompt():
     """Yield ask(prompt), and keep the terminal from echoing until the block ends.
@@ -203,7 +210,9 @@ def hidden_prompt():
         hidden = termios.tcgetattr(fd)
         hidden[3] &= ~(termios.ECHO | termios.ICANON)
         hidden[6][termios.VMIN], hidden[6][termios.VTIME] = 1, 0
-        hidden[6][termios.VSUSP] = bytes([os.fpathconf(fd, "PC_VDISABLE") & 0xFF])  # no Ctrl+Z
+        # Ctrl+Z and Ctrl+\ would leave the terminal hidden
+        hidden[6][termios.VSUSP] = hidden[6][termios.VQUIT] = bytes([os.fpathconf(fd, "PC_VDISABLE") & 0xFF])
+        handlers = {number: signal.signal(number, interrupt) for number in (signal.SIGTERM, signal.SIGHUP)}
         try:
             termios.tcsetattr(fd, termios.TCSAFLUSH, hidden)
             os.write(fd, b"\x1b[?2004h")  # bracketed paste on
@@ -215,6 +224,8 @@ def hidden_prompt():
                 drain(fd)
             finally:
                 termios.tcsetattr(fd, termios.TCSAFLUSH, before)
+                for number, handler in handlers.items():
+                    signal.signal(number, handler)
     finally:
         os.close(fd)
 
