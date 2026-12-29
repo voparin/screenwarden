@@ -5,7 +5,7 @@ from alembic import context
 from cloud.db.models import Base
 
 config = context.config
-if config.config_file_name is not None:
+if config.config_file_name is not None:  # not when the server runs it, see db/migrate.py
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
@@ -23,6 +23,14 @@ def run_migrations_offline():
 
 
 def run_migrations_online():
+    connection = config.attributes.get("connection")
+    if connection is not None:
+        # The caller's transaction
+        context.configure(connection=connection, target_metadata=target_metadata)
+        with context.begin_transaction():
+            context.run_migrations()
+        return
+
     configuration = config.get_section(config.config_ini_section)
     configuration["sqlalchemy.url"] = get_url()
     connectable = engine_from_config(

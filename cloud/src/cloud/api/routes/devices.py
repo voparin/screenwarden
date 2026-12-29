@@ -1,17 +1,23 @@
 from datetime import datetime, timezone, timedelta
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from cloud.db.session import get_db
-from cloud.db.models import Device, PairingCode, ChildUser
+from cloud.db.models import Device, PairingCode
 from cloud.api.auth import get_current_family_id, generate_device_token, generate_pairing_code
+from cloud.api.routes.children import get_child_for_family
 
 router = APIRouter()
 
 # Revoked devices keep their row, and so their history. The prefix marks them:
 # real tokens are plain hex.
 REVOKED_PREFIX = "revoked-"
+
+
+class PairingRequest(BaseModel):
+    child_id: Optional[str] = None
 
 
 class RegisterRequest(BaseModel):
@@ -29,6 +35,7 @@ def list_devices(
         {
             "id": d.id,
             "name": d.name,
+            "child_id": d.child_id,
             "last_seen_at": d.last_seen_at,
             "registered_at": d.registered_at,
             "connected": not d.device_token.startswith(REVOKED_PREFIX),
@@ -39,14 +46,19 @@ def list_devices(
 
 @router.post("/pairing-code", status_code=201)
 def create_pairing_code(
+    body: Optional[PairingRequest] = None,
     family_id: str = Depends(get_current_family_id),
     db: Session = Depends(get_db),
 ):
+    child_id = body.child_id if body else None
+    if child_id is not None:
+        get_child_for_family(child_id, family_id, db)
     code = generate_pairing_code()
     pending_token = generate_device_token()
     pairing = PairingCode(
         code=code,
         family_id=family_id,
+        child_id=child_id,
         device_token_pending=pending_token,
         initiated_by="parent",
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=10),
@@ -80,6 +92,7 @@ def register_device(body: RegisterRequest, db: Session = Depends(get_db)):
     device_token = pairing.device_token_pending or generate_device_token()
     device = Device(
         family_id=pairing.family_id,
+        child_id=pairing.child_id,
         name=body.device_name,
         device_token=device_token,
     )
@@ -109,7 +122,7 @@ def list_device_users(
     device = db.query(Device).filter_by(id=device_id, family_id=family_id).first()
     if not device:
         raise HTTPException(status_code=404, detail="Device not found")
-    return [{"id": u.id, "username": u.username} for u in device.child_users]
+    return [{"id": u.id, "username": u.username, "child_id": u.child_id} for u in device.child_users]
 
 
 @router.delete("/{device_id}/token")
