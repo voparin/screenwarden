@@ -248,7 +248,10 @@ function renderHome(kids, devices) {
     const users = device.users.filter(belongs);
     return users.length || (!device.users.length && belongs(device)) ? [deviceCard(device, users)] : [];
   });
-  const blocks = children.map((child) => kidBlock(child, cards((item) => item.child_id === child.id)));
+  const waiting = (child) => devices.some((device) => device.connected && device.child_id === child.id
+    && device.users.some((user) => !known.has(user.child_id)));
+  const blocks = children.map((child) =>
+    kidBlock(child, cards((item) => item.child_id === child.id), waiting(child)));
   const unassigned = cards((item) => !known.has(item.child_id));
   if (!children.length) {
     blocks.push(el("p", { className: "notice", textContent: unassigned.length
@@ -262,15 +265,17 @@ function renderHome(kids, devices) {
   $("#devices").replaceChildren(...blocks);
 }
 
-function kidBlock(child, cards) {
+function kidBlock(child, cards, waiting) {
   return el("section", { className: "kid" },
     el("div", { className: "kid-head" },
       el("h2", { textContent: child.name }),
       el("div", { className: "actions" },
         button("Átnevezés", () => openChild(child), "link", child.name),
-        button("Eszköz hozzáadása", () => openPairing(child), cards.length ? "" : "primary", child.name))),
+        button("Eszköz hozzáadása", () => openPairing(child), cards.length || waiting ? "" : "primary", child.name))),
     ...(cards.length ? cards : [
-      el("p", { className: "notice", textContent: "Még nincs eszköze. Párosítsd a gépét, telefonját vagy tabletjét." }),
+      el("p", { className: "notice", textContent: waiting
+        ? "A párosított eszközén több felhasználó is lehet. Lejjebb válaszd ki, melyik az övé, és rendeld hozzá."
+        : "Még nincs eszköze. Párosítsd a gépét, telefonját vagy tabletjét." }),
     ]));
 }
 
@@ -419,6 +424,9 @@ onSubmit($("#limit-dialog form"), async (values) => {
 function openDisconnect(device) {
   target = device;
   openDialog("#disconnect-dialog", device.name);
+  const names = device.users.map((user) => user.username).join(", ");
+  $("#disconnect-shared").textContent = `Ez mindenkit érint, aki ezt az eszközt használja: ${names}.`;
+  $("#disconnect-shared").hidden = device.users.length < 2;
 }
 
 onSubmit($("#disconnect-dialog form"), async () => {

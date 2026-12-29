@@ -20,6 +20,10 @@ TABLES = ('devices', 'pairing_codes', 'child_users')
 
 
 def upgrade() -> None:
+    if op.get_bind().dialect.name == 'postgresql':
+        # All locks at once and without waiting, or this could deadlock with the
+        # requests the previous server version is answering. db/migrate.py retries.
+        op.execute('LOCK TABLE families, devices, pairing_codes, child_users IN ACCESS EXCLUSIVE MODE NOWAIT')
     op.create_table(
         'children',
         sa.Column('id', sa.String(), nullable=False),

@@ -47,8 +47,13 @@ def sync(
     for entry in body.users:
         user = db.query(ChildUser).filter_by(device_id=device.id, username=entry.username).first()
         if not user:
-            # On a shared computer only the parent can tell who is who
+            # On a shared computer only the parent can tell who is who. The same goes
+            # for a name that was not this child's before, on this computer paired again.
             alone = len(body.users) == 1 and not db.query(ChildUser).filter_by(device_id=device.id).first()
+            if alone:
+                earlier = db.query(ChildUser).join(Device).filter(
+                    Device.family_id == device.family_id, ChildUser.username == entry.username)
+                alone = all(other.child_id == device.child_id for other in earlier)
             user = ChildUser(
                 device_id=device.id, username=entry.username, child_id=device.child_id if alone else None)
             db.add(user)

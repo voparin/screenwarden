@@ -1,6 +1,8 @@
 """The upgrade the live server runs when it starts, on SQLite and, in CI, on Postgres."""
 import logging
 import os
+import threading
+import time
 
 import pytest
 from alembic import command
@@ -77,3 +79,30 @@ def test_server_upgrades_when_it_starts(engine, monkeypatch):
         assert client.get("/").status_code == 200
     assert_current(engine)
     assert not logger.disabled
+
+
+@pytest.mark.skipif(not POSTGRES, reason="CI only")
+@pytest.mark.parametrize("engine", ["postgres"], indirect=True)
+def test_waits_for_running_requests_without_deadlock(engine, monkeypatch):
+    old_database(engine, monkeypatch, stamped=False)
+    with engine.connect() as request:  # reads child_users, then devices, as the old server does
+        request.execute(text("SELECT * FROM child_users"))
+        servers, failed = [], []
+
+        def start():
+            try:
+                migrate.upgrade(engine)
+            except Exception as error:
+                failed.append(error)
+
+        for _ in range(2):  # two servers at once
+            servers.append(threading.Thread(target=start))
+            servers[-1].start()
+        time.sleep(1.5)
+        request.execute(text("SET LOCAL lock_timeout = '3s'"))
+        assert len(request.execute(text("SELECT * FROM devices")).all()) == 1
+        request.commit()
+    for server in servers:
+        server.join(40)
+    assert failed == [] and not any(server.is_alive() for server in servers)
+    assert_current(engine)

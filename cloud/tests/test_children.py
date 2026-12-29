@@ -104,3 +104,27 @@ def test_other_families_are_out_of_reach(client):
     assert client.put(f"/users/{user}/child", json={"child_id": foreign}, headers=ours).status_code == 404
     assert client.put(f"/users/{user}/child", json={"child_id": foreign}, headers=theirs).status_code == 403
     assert client.get("/children").status_code in (401, 403)
+
+
+def test_paired_again_for_another_child_is_not_guessed(client):
+    headers = parent(client)
+    alex, bea = add_child(client, headers), add_child(client, headers, "Bea")
+    sync(client, pair(client, headers, alex), "alex")
+    sync(client, pair(client, headers, bea), "alex")
+    sync(client, pair(client, headers, alex), "alex")
+    found = {}
+    for device in client.get("/devices", headers=headers).json():
+        [user] = client.get(f"/devices/{device['id']}/users", headers=headers).json()
+        found.setdefault(device["child_id"], []).append(user["child_id"])
+    assert found[bea] == [None]
+    # Now the name is in doubt, so the parent is asked
+    assert sorted(found[alex], key=str) == sorted([alex, None], key=str)
+
+
+def test_other_families_do_not_affect_the_guess(client):
+    theirs = parent(client, "b@test.com")
+    sync(client, pair(client, theirs, add_child(client, theirs)), "alex")
+    ours = parent(client)
+    alex = add_child(client, ours)
+    sync(client, pair(client, ours, alex), "alex")
+    assert users(client, ours)[1]["alex"]["child_id"] == alex
