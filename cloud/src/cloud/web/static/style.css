@@ -44,7 +44,7 @@ h1 { font-size: 1.25rem; }
 h2 { font-size: 1.125rem; }
 h3, h4 { font-size: 1rem; margin: 0; }
 .muted, small { color: var(--muted); font-size: .9rem; }
-.error { color: var(--danger); }
+.error, .warning { color: var(--danger); }
 .success { color: var(--success); font-weight: 600; }
 .banner { position: sticky; top: 0; z-index: 1; padding: .6rem 1rem; background: var(--accent); color: var(--on-accent); text-align: center; }
 .notice { padding: .75rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
