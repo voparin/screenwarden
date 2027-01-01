@@ -34,7 +34,7 @@ def get_device_from_token(
 
 
 @router.post("/sync")
-@limiter.limit("3/minute")
+@limiter.limit("12/minute")
 def sync(
     request: Request,
     body: SyncRequest,

@@ -75,6 +75,13 @@ public class FlowTest {
             device.wait(Until.findObject(By.text(java.util.regex.Pattern.compile("(?i)Párosítás indítása"))), 5000).click();
             find("Szia, Teszt!");
             assertEquals("SW-ABC123", server.registered.getString("pairing_code"));
+            // The limit arrives while the screen is open, and has to show up by itself
+            find("Mára maradt: 1 perc");
+            assertNotNull("No sync time", device.wait(Until.findObject(By.textStartsWith("Frissítve: ")), 10_000));
+            int before = server.syncs;
+            device.findObject(By.text(java.util.regex.Pattern.compile("(?i)Frissítés"))).click();
+            for (int i = 0; i < 50 && server.syncs == before; i++) Thread.sleep(100);
+            assertTrue("The button did not sync", server.syncs > before);
             screenshot("2-paired");
 
             // One minute of limit: counted for real, second by second
@@ -126,6 +133,7 @@ public class FlowTest {
         volatile JSONObject registered;
         volatile long grantSeconds;
         volatile long lastTotal;
+        volatile int syncs;
 
         FakeServer() throws Exception {
             new Thread(() -> {
@@ -156,6 +164,7 @@ public class FlowTest {
                 registered = json;
                 reply = "{\"device_token\":\"abc\"}";
             } else {
+                syncs++;
                 lastTotal = json.getJSONArray("users").getJSONObject(0).getLong("total_seconds");
                 String commands = grantSeconds == 0 ? "" : "{\"id\":\"1\",\"username\":\"Teszt\",\"type\":\"grant\","
                         + "\"payload\":{\"extra_seconds\":" + grantSeconds + ",\"reason\":null}}";

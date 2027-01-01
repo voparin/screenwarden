@@ -25,6 +25,8 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.text.DateFormat;
+import java.util.Date;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -40,6 +42,9 @@ public class GuardService extends Service {
     private static final long MAX_GAP_MS = 5000;
     // Only without usage access, when we cannot see whether the dialer is still in front
     private static final long BLIND_DIAL_MS = 30_000;
+
+    /** How the last talk with the server went, for the app's screen. Main thread only. */
+    static String syncStatus = "";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -253,25 +258,34 @@ public class GuardService extends Service {
         network.execute(() -> {
             JSONObject reply = null;
             boolean revoked = false;
+            String problem = "Most nem érem el a szervert, hamarosan újra próbálom.";
             try {
                 reply = Api.sync(token, child, sentDay, seconds);
             } catch (Api.HttpError e) {
                 revoked = e.code == 401;
+                problem = e.code == 429 ? "Túl sok frissítés egymás után, várj egy percet."
+                        : "A szerver hibát jelzett (" + e.code + "), hamarosan újra próbálom.";
                 Log.w(TAG, "Sync refused: " + e.getMessage());
             } catch (Exception e) {
                 Log.w(TAG, "Sync failed: " + e);
             }
             JSONObject result = reply;
             boolean disconnected = revoked;
+            String failure = problem;
             main.post(() -> {
                 syncing = false;
-                if (disconnected && token.equals(store.token())) store.forgetToken();
+                // An answer for an earlier pairing says nothing about this one
+                boolean current = token.equals(store.token());
+                if (disconnected && current) store.forgetToken();
+                if (current) syncStatus = disconnected || result != null ? "" : failure;
                 if (result == null) return;
                 store.markSynced(sentDay, seconds);
                 try {
                     apply(result, child);
+                    if (current) syncStatus = "Frissítve: " + DateFormat.getTimeInstance().format(new Date());
                 } catch (JSONException e) {
                     Log.e(TAG, "Unexpected sync reply", e);
+                    if (current) syncStatus = "Hibás választ kaptam a szervertől, hamarosan újra próbálom.";
                 }
             });
         });
