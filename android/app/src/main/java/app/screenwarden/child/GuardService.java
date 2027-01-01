@@ -25,6 +25,8 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.text.DateFormat;
+import java.util.Date;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -40,6 +42,9 @@ public class GuardService extends Service {
     private static final long MAX_GAP_MS = 5000;
     // Only without usage access, when we cannot see whether the dialer is still in front
     private static final long BLIND_DIAL_MS = 30_000;
+
+    /** How the last talk with the server went, for the app's screen. Main thread only. */
+    static String syncStatus = "";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -266,6 +271,8 @@ public class GuardService extends Service {
             main.post(() -> {
                 syncing = false;
                 if (disconnected && token.equals(store.token())) store.forgetToken();
+                syncStatus = result == null ? "Most nem érem el a szervert, hamarosan újra próbálom."
+                        : "Frissítve: " + DateFormat.getTimeInstance().format(new Date());
                 if (result == null) return;
                 store.markSynced(sentDay, seconds);
                 try {

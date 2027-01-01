@@ -29,6 +29,19 @@ public class MainActivity extends Activity {
     private String codeDraft = "";
     private EditText name;
     private EditText code;
+    private TextView used;
+    private TextView left;
+    private TextView synced;
+
+    private final Runnable refresh = new Runnable() {
+        @Override
+        public void run() {
+            // The parent disconnected the phone while this was open
+            if (used != null && store.token() == null) render();
+            if (used != null) showToday();
+            main.postDelayed(this, 1000);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -58,10 +71,12 @@ public class MainActivity extends Activity {
         super.onResume();
         GuardService.start(this);
         render();
+        main.postDelayed(refresh, 1000);
     }
 
     @Override
     protected void onPause() {
+        main.removeCallbacks(refresh);
         keepDrafts();
         super.onPause();
     }
@@ -76,6 +91,7 @@ public class MainActivity extends Activity {
         box.removeAllViews();
         name = null;
         code = null;
+        used = null;
         boolean admin = ((DevicePolicyManager) getSystemService(DEVICE_POLICY_SERVICE))
                 .isAdminActive(AdminReceiver.name(this));
         boolean ready = Settings.canDrawOverlays(this) && Foreground.allowed(this) && admin;
@@ -143,13 +159,29 @@ public class MainActivity extends Activity {
     }
 
     private void renderToday() {
+        text("Szia, " + store.child() + "!", 22);
+        used = text("", 18);
+        left = text("", 18);
+        Button now = new Button(this);
+        now.setText("Frissítés");
+        now.setOnClickListener(v -> {
+            GuardService.syncStatus = "Frissítés…";
+            GuardService.start(this);
+            showToday();
+        });
+        box.addView(now);
+        synced = text("", 14);
+        showToday();
+    }
+
+    private void showToday() {
         Policy policy = store.policy();
         String day = Clock.today();
-        long used = store.used(day);
-        text("Szia, " + store.child() + "!", 22);
-        text("Ma eddig: " + Policy.minutes(used), 18);
-        if (policy.limitMinutes == Policy.NO_LIMIT) text("Még nincs beállítva napi limit.", 18);
-        else text("Mára maradt: " + Policy.minutes(policy.remaining(used, store.extra(day))), 18);
+        long seconds = store.used(day);
+        used.setText("Ma eddig: " + Policy.minutes(seconds));
+        left.setText(policy.limitMinutes == Policy.NO_LIMIT ? "Még nincs beállítva napi limit."
+                : "Mára maradt: " + Policy.minutes(policy.remaining(seconds, store.extra(day))));
+        synced.setText(GuardService.syncStatus);
     }
 
     private void step(String label, boolean done, Intent intent) {
@@ -177,12 +209,13 @@ public class MainActivity extends Activity {
         return e;
     }
 
-    private void text(String value, int sp) {
+    private TextView text(String value, int sp) {
         TextView t = new TextView(this);
         t.setText(value);
         t.setTextSize(sp);
         t.setPadding(0, 12, 0, 12);
         box.addView(t);
+        return t;
     }
 
     private void toast(String text) { Toast.makeText(this, text, Toast.LENGTH_LONG).show(); }
