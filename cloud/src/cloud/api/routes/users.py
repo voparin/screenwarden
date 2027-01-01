@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from cloud.db.session import get_db
 from cloud.db.models import ChildUser, DailyUsageMirror, Command, ConfigMirror, Device
 from cloud.api.auth import get_current_family_id
+from cloud.api.routes.children import get_child_for_family
 
 router = APIRouter()
 
@@ -95,6 +96,23 @@ def get_history(
         .all()
     )
     return [{"date": str(r.date), "total_seconds": r.total_seconds} for r in rows]
+
+
+class AssignRequest(BaseModel):
+    child_id: str
+
+
+@router.put("/{user_id}/child")
+def assign_child(
+    user_id: str,
+    body: AssignRequest,
+    family_id: str = Depends(get_current_family_id),
+    db: Session = Depends(get_db),
+):
+    user = get_user_for_family(user_id, family_id, db)
+    user.child_id = get_child_for_family(body.child_id, family_id, db).id
+    db.commit()
+    return {"id": user.id, "child_id": user.child_id}
 
 
 class GrantRequest(BaseModel):

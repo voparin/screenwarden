@@ -38,12 +38,43 @@
   <main>
     <p id="load-error" class="notice" role="alert" hidden></p>
     <div id="devices" aria-live="off"><p class="muted">Betöltés…</p></div>
-    <button class="primary" id="add-device" type="button">Eszköz hozzáadása</button>
+    <button id="add-child" type="button">Gyerek hozzáadása</button>
   </main>
 </div>
 
+<dialog id="child-dialog" aria-labelledby="child-title">
+  <form>
+    <h2 id="child-title">Gyerek hozzáadása</h2>
+    <label>Név
+      <input name="name" maxlength="60" autocomplete="off" required>
+    </label>
+    <p class="error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" data-close>Mégse</button>
+      <button class="primary">Mentés</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="assign-dialog" aria-labelledby="assign-title">
+  <form>
+    <h2 id="assign-title">Melyik gyerek használja?</h2>
+    <p class="who muted"></p>
+    <label>Gyerek
+      <select name="child_id" required></select>
+    </label>
+    <p class="muted">A limit és az eddigi használat megmarad, újra párosítani nem kell.</p>
+    <p class="error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" data-close>Mégse</button>
+      <button class="primary">Mentés</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="pair-dialog" aria-labelledby="pair-title">
   <h2 id="pair-title">Eszköz hozzáadása</h2>
+  <p class="who muted"></p>
   <div id="pair-waiting">
     <p>Párosító kód:</p>
     <p id="pair-code" class="code"></p>
@@ -117,6 +148,7 @@
   <form>
     <h2 id="disconnect-title">Leválasztod az eszközt?</h2>
     <p class="who"></p>
+    <p id="disconnect-shared" class="warning" hidden></p>
     <p>Innen többé nem látod a friss használatot, és nem tudsz limitet vagy extra időt küldeni rá. A gépen lévő program ettől nem törlődik, tovább korlátoz a saját beállításai szerint. Később új kóddal újra párosíthatod.</p>
     <p class="error" role="alert" hidden></p>
     <div class="actions">

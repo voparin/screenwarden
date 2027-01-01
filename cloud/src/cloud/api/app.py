@@ -1,17 +1,28 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from cloud.api.limiter import limiter
-from cloud.api.routes import auth, devices, users, sync
+from cloud.api.routes import auth, children, devices, users, sync
+from cloud.db import migrate, session
 from cloud.web import mount_web
 
 
-def create_app() -> FastAPI:
-    app = FastAPI(title="screenwarden-cloud")
+@asynccontextmanager
+async def migrated(app: FastAPI):
+    # If this fails the server does not start, and Render keeps the old version
+    migrate.upgrade(session.engine)
+    yield
+
+
+def create_app(lifespan=None) -> FastAPI:
+    app = FastAPI(title="screenwarden-cloud", lifespan=lifespan)
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
     app.include_router(auth.router, prefix="/auth", tags=["auth"])
+    app.include_router(children.router, prefix="/children", tags=["children"])
     app.include_router(devices.router, prefix="/devices", tags=["devices"])
     app.include_router(users.router, prefix="/users", tags=["users"])
     app.include_router(sync.router, tags=["sync"])
@@ -21,4 +32,4 @@ def create_app() -> FastAPI:
     return app
 
 
-app = create_app()
+app = create_app(lifespan=migrated)

@@ -217,7 +217,7 @@ async function loadDevices() {
   const token = session.refresh;
   const stale = () => load !== latestLoad || token !== session.refresh;
   try {
-    const devices = await api("GET", "/devices");
+    const [children, devices] = await Promise.all([api("GET", "/children"), api("GET", "/devices")]);
     await Promise.all(devices.map(async (device) => {
       device.users = await api("GET", `/devices/${device.id}/users`);
       if (!device.connected) return;
@@ -226,7 +226,7 @@ async function loadDevices() {
       }));
     }));
     if (stale()) return;
-    renderDevices(devices);
+    renderHome(children, devices);
     $("#load-error").hidden = true;
   } catch (error) {
     if (stale() || error.status === 401) return;
@@ -236,28 +236,64 @@ async function loadDevices() {
   }
 }
 
-function renderDevices(devices) {
+let children = [];
+
+function renderHome(kids, devices) {
+  children = kids;
+  $("#add-child").classList.toggle("primary", !children.length);
   devices.sort((a, b) => b.connected - a.connected || a.name.localeCompare(b.name, "hu"));
-  $("#devices").replaceChildren(...(devices.length ? devices.map(deviceCard) : [
-    el("p", { className: "notice", textContent: "Még nincs párosított eszközöd. Add hozzá a gyerek gépét vagy telefonját az alábbi gombbal." }),
-  ]));
+  const known = new Set(children.map((child) => child.id));
+  // A shared computer appears under each child, with that child's user only
+  const cards = (belongs) => devices.flatMap((device) => {
+    const users = device.users.filter(belongs);
+    return users.length || (!device.users.length && belongs(device)) ? [deviceCard(device, users)] : [];
+  });
+  const waiting = (child) => devices.some((device) => device.connected && device.child_id === child.id
+    && device.users.some((user) => !known.has(user.child_id)));
+  const blocks = children.map((child) =>
+    kidBlock(child, cards((item) => item.child_id === child.id), waiting(child)));
+  const unassigned = cards((item) => !known.has(item.child_id));
+  if (!children.length) {
+    blocks.push(el("p", { className: "notice", textContent: unassigned.length
+      ? "Add hozzá a gyereket az alábbi gombbal, utána hozzá tudod rendelni az eszközeit."
+      : "Először add hozzá a gyereket az alábbi gombbal, utána párosíthatod az eszközeit." }));
+  }
+  if (unassigned.length) {
+    blocks.push(el("section", { className: "kid" },
+      el("h2", { textContent: "Még nincs gyerekhez rendelve" }), ...unassigned));
+  }
+  $("#devices").replaceChildren(...blocks);
 }
 
-function deviceCard(device) {
+function kidBlock(child, cards, waiting) {
+  return el("section", { className: "kid" },
+    el("div", { className: "kid-head" },
+      el("h2", { textContent: child.name }),
+      el("div", { className: "actions" },
+        button("Átnevezés", () => openChild(child), "link", child.name),
+        button("Eszköz hozzáadása", () => openPairing(child), cards.length || waiting ? "" : "primary", child.name))),
+    ...(cards.length ? cards : [
+      el("p", { className: "notice", textContent: waiting
+        ? "A párosított eszközén több felhasználó is lehet. Lejjebb válaszd ki, melyik az övé, és rendeld hozzá."
+        : "Még nincs eszköze. Párosítsd a gépét, telefonját vagy tabletjét." }),
+    ]));
+}
+
+function deviceCard(device, users) {
   const status = device.connected ? lastSeen(device.last_seen_at) : "Leválasztva";
   const card = el("section", { className: "device" },
     el("div", { className: "device-head" },
       el("div", {},
-        el("h2", { textContent: device.name }),
+        el("h3", { textContent: device.name }),
         el("p", { className: "muted", textContent: status })),
       device.connected ? button("Leválasztás", () => openDisconnect(device), "link", device.name) : null));
-  if (device.connected && !device.users.length) {
+  if (device.connected && !users.length) {
     card.append(el("p", {
       className: "muted",
       textContent: "Párosítva, de még nem küldött adatot. Bekapcsolt eszköznél ez egy-két perc.",
     }));
   }
-  card.append(...device.users.map((user) => childBlock(device, user)));
+  card.append(...users.map((user) => childBlock(device, user)));
   return card;
 }
 
@@ -270,10 +306,14 @@ function button(text, onClick, className = "", context = "") {
 
 function childBlock(device, user) {
   const who = `${user.username}, ${device.name}`;
-  const block = el("div", { className: "child" }, el("h3", { textContent: user.username }));
+  const block = el("div", { className: "child" }, el("h4", { textContent: user.username }));
   const history = button("Előzmények", () => openHistory(user, who), "", who);
+  const assigned = children.some((child) => child.id === user.child_id);
+  const assign = children.length > (assigned ? 1 : 0)
+    ? button(assigned ? "Áthelyezés" : "Gyerekhez rendelés", () => openAssign(user, who), assigned ? "" : "primary", who)
+    : null;
   if (!device.connected) {
-    block.append(el("div", { className: "actions" }, history));
+    block.append(el("div", { className: "actions" }, history, assign));
     return block;
   }
 
@@ -303,13 +343,50 @@ function childBlock(device, user) {
   block.append(el("div", { className: "actions" },
     button("Extra idő", () => openGrant(user, who), "", who),
     button("Limit", () => openLimit(user, who), "", who),
-    history));
+    history,
+    assign));
   return block;
 }
 
-// --- Extra time, limits, disconnect ------------------------------------------
+// --- Children ----------------------------------------------------------------
 
 let target = null;
+
+function openChild(child) {
+  target = child;
+  const dialog = openDialog("#child-dialog");
+  $("#child-title").textContent = child ? "Gyerek átnevezése" : "Gyerek hozzáadása";
+  $("form", dialog).elements.name.value = child?.name ?? "";
+}
+
+$("#add-child").addEventListener("click", () => openChild(null));
+
+onSubmit($("#child-dialog form"), async ({ name }) => {
+  if (!name.trim()) throw new ApiError(422, "Írd be a gyerek nevét.");
+  try {
+    if (target) await api("PUT", `/children/${target.id}`, { name });
+    else await api("POST", "/children", { name });
+  } catch (error) {
+    throw error.status === 409 ? new ApiError(409, "Ilyen nevű gyerek már van.") : error;
+  }
+  $("#child-dialog").close();
+  loadDevices();
+});
+
+function openAssign(user, who) {
+  target = user;
+  const select = $("form", openDialog("#assign-dialog", who)).elements.child_id;
+  select.replaceChildren(...children.map((child) => el("option", { value: child.id, textContent: child.name })));
+  if (children.some((child) => child.id === user.child_id)) select.value = user.child_id;
+}
+
+onSubmit($("#assign-dialog form"), async ({ child_id }) => {
+  await api("PUT", `/users/${target.id}/child`, { child_id });
+  $("#assign-dialog").close();
+  loadDevices();
+});
+
+// --- Extra time, limits, disconnect ------------------------------------------
 
 function openGrant(user, who) {
   target = user;
@@ -347,6 +424,9 @@ onSubmit($("#limit-dialog form"), async (values) => {
 function openDisconnect(device) {
   target = device;
   openDialog("#disconnect-dialog", device.name);
+  const names = device.users.map((user) => user.username).join(", ");
+  $("#disconnect-shared").textContent = `Ez mindenkit érint, aki ezt az eszközt használja: ${names}.`;
+  $("#disconnect-shared").hidden = device.users.length < 2;
 }
 
 onSubmit($("#disconnect-dialog form"), async () => {
@@ -407,6 +487,7 @@ function historyTable(rows) {
 // --- Pairing -----------------------------------------------------------------
 
 let pairing = null;
+let pairingChild = null;
 
 async function startPairing() {
   const dialog = $("#pair-dialog");
@@ -422,7 +503,7 @@ async function startPairing() {
   $("#pair-app").textContent = `${location.host}/app`;
   try {
     const known = new Set((await api("GET", "/devices")).map((device) => device.id));
-    const { code, expires_in_seconds } = await api("POST", "/devices/pairing-code");
+    const { code, expires_in_seconds } = await api("POST", "/devices/pairing-code", { child_id: pairingChild.id });
     if (pairing !== current) return;
     $("#pair-code").textContent = code;
     $("#pair-command").textContent = `curl -fsSL ${location.origin}/install.sh | sudo bash -s -- ${code}`;
@@ -464,10 +545,11 @@ function stopPairing() {
   pairing = null;
 }
 
-$("#add-device").addEventListener("click", () => {
-  $("#pair-dialog").showModal();
+function openPairing(child) {
+  pairingChild = child;
+  openDialog("#pair-dialog", child.name);
   startPairing();
-});
+}
 $("#pair-renew").addEventListener("click", startPairing);
 $("#pair-dialog").addEventListener("close", stopPairing);
 

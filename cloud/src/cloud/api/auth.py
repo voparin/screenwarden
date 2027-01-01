@@ -42,7 +42,8 @@ def generate_device_token() -> str:
 
 
 def generate_pairing_code() -> str:
-    alphabet = string.ascii_uppercase + string.digits
+    # Typed by hand on phones, so without O/0 and I/1
+    alphabet = "".join(c for c in string.ascii_uppercase + string.digits if c not in "O0I1")
     suffix = "".join(secrets.choice(alphabet) for _ in range(6))
     return f"SW-{suffix}"
 

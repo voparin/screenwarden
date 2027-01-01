@@ -32,10 +32,21 @@ class Family(Base):
     devices = relationship("Device", back_populates="family")
 
 
+class Child(Base):
+    __tablename__ = "children"
+    __table_args__ = (UniqueConstraint("family_id", "name"),)
+    id = Column(String, primary_key=True, default=_uuid)
+    family_id = Column(String, ForeignKey("families.id"), nullable=False)
+    name = Column(Text, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
 class Device(Base):
     __tablename__ = "devices"
     id = Column(String, primary_key=True, default=_uuid)
     family_id = Column(String, ForeignKey("families.id"), nullable=False)
+    # Whose pairing code it used. Several children may use it, see ChildUser.
+    child_id = Column(String, ForeignKey("children.id"), nullable=True)
     name = Column(Text, nullable=False)
     device_token = Column(Text, nullable=False, unique=True)
     last_seen_at = Column(DateTime, nullable=True)
@@ -50,6 +61,8 @@ class ChildUser(Base):
     id = Column(String, primary_key=True, default=_uuid)
     device_id = Column(String, ForeignKey("devices.id"), nullable=False)
     username = Column(Text, nullable=False)
+    # Who this is. Empty until the parent says so, if the device could not tell.
+    child_id = Column(String, ForeignKey("children.id"), nullable=True)
     device = relationship("Device", back_populates="child_users")
     usage_rows = relationship("DailyUsageMirror", back_populates="user")
     commands = relationship("Command", back_populates="user")
@@ -93,6 +106,7 @@ class PairingCode(Base):
     __tablename__ = "pairing_codes"
     code = Column(Text, primary_key=True)
     family_id = Column(String, ForeignKey("families.id"), nullable=True)
+    child_id = Column(String, ForeignKey("children.id"), nullable=True)
     device_token_pending = Column(Text, nullable=True)
     initiated_by = Column(Text, nullable=False)
     expires_at = Column(DateTime, nullable=False)
