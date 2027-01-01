@@ -1,5 +1,5 @@
 import pytest
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from cloud.db.models import Device, ChildUser, DailyUsageMirror, Command, ConfigMirror, Family
 from cloud.api.auth import generate_device_token, create_access_token
 
@@ -106,7 +106,8 @@ def test_sync_repeats_commands_until_confirmed(client, db_session):
     db_session.commit()
     cmd_id = cmd.id
 
-    def sync(acks, token=token, username="jakob"):
+    def sync(ids, token=token, username="jakob"):
+        acks = [{"id": i, "applied_at": 0} for i in ids]
         r = client.post("/sync", json={"acks": acks, "users": [{
             "username": username, "date": "2026-08-28", "total_seconds": 0, "last_sync_at": "x"}]},
             headers={"X-Device-Token": token})
@@ -121,3 +122,27 @@ def test_sync_repeats_commands_until_confirmed(client, db_session):
     assert sync([]) == []
     db_session.expire_all()
     assert db_session.get(Command, cmd_id).picked_up_at is not None
+
+
+def test_late_confirmation_keeps_the_time_it_was_applied(client, db_session):
+    device, token = setup_device(db_session)
+    user = ChildUser(device_id=device.id, username="jakob")
+    db_session.add(user)
+    db_session.flush()
+    created = datetime(2026, 8, 28, 20, 0)
+    applied = datetime(2026, 8, 28, 21, 50)
+    times = {"applied": applied, "too-early": datetime(2026, 8, 1), "future": datetime(2100, 1, 1)}
+    for cmd_id in times:
+        db_session.add(Command(id=cmd_id, user_id=user.id, type="grant", payload={"extra_seconds": 300},
+                               created_at=created))
+    db_session.commit()
+    before = datetime.now(timezone.utc).replace(tzinfo=None)
+    r = client.post("/sync", headers={"X-Device-Token": token}, json={
+        "acks": [{"id": i, "applied_at": t.replace(tzinfo=timezone.utc).timestamp()} for i, t in times.items()],
+        "users": [{"username": "jakob", "date": "2026-08-29", "total_seconds": 0, "last_sync_at": "x"}]})
+    assert r.json()["commands"] == []
+    db_session.expire_all()
+    assert db_session.get(Command, "applied").picked_up_at == applied
+    assert db_session.get(Command, "too-early").picked_up_at == created
+    after = datetime.now(timezone.utc).replace(tzinfo=None)
+    assert before <= db_session.get(Command, "future").picked_up_at <= after

@@ -17,6 +17,7 @@ import androidx.test.uiautomator.UiDevice;
 import androidx.test.uiautomator.UiObject2;
 import androidx.test.uiautomator.Until;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -182,7 +183,9 @@ public class FlowTest {
             } else {
                 syncs++;
                 lastTotal = json.getJSONArray("users").getJSONObject(0).getLong("total_seconds");
-                if (json.getJSONArray("acks").toString().equals("[\"1\"]")) {
+                JSONArray acks = json.getJSONArray("acks");
+                if (acks.length() == 1 && acks.getJSONObject(0).getString("id").equals("1")
+                        && Math.abs(acks.getJSONObject(0).getLong("applied_at") - System.currentTimeMillis() / 1000) < 120) {
                     if (!refusedOnce) {
                         refusedOnce = true;
                         s.getOutputStream().write("HTTP/1.1 500 Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"

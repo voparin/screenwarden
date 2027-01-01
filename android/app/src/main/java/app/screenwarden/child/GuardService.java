@@ -28,6 +28,7 @@ import org.json.JSONObject;
 import java.text.DateFormat;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -283,7 +284,7 @@ public class GuardService extends Service {
         String old = store.unsyncedDayBefore(day);
         String sentDay = old != null ? old : day;
         long seconds = store.used(sentDay);
-        Set<String> acks = store.acks();
+        Map<String, Long> acks = store.acks();
         network.execute(() -> {
             JSONObject reply = null;
             boolean revoked = false;
@@ -309,7 +310,7 @@ public class GuardService extends Service {
                 if (current) syncStatus = disconnected || result != null ? "" : failure;
                 if (result == null) return;
                 store.markSynced(sentDay, seconds);
-                store.confirmed(acks);
+                store.confirmed(acks.keySet());
                 try {
                     apply(result, child);
                     if (current) syncStatus = "Frissítve: " + DateFormat.getTimeInstance().format(new Date());
@@ -324,7 +325,7 @@ public class GuardService extends Service {
     private void apply(JSONObject reply, String child) throws JSONException {
         JSONArray commands = reply.getJSONArray("commands");
         long granted = 0;
-        Set<String> done = store.acks();
+        Set<String> done = store.acks().keySet();
         Set<String> ids = new HashSet<>();
         for (int i = 0; i < commands.length(); i++) {
             JSONObject command = commands.getJSONObject(i);

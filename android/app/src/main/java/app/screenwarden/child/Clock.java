@@ -17,8 +17,11 @@ final class Clock {
         known = true;
     }
 
+    static long now() {
+        return known ? offset + SystemClock.elapsedRealtime() : System.currentTimeMillis();
+    }
+
     static String today() {
-        long now = known ? offset + SystemClock.elapsedRealtime() : System.currentTimeMillis();
-        return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(now));
+        return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(now()));
     }
 }

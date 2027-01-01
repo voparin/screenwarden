@@ -17,11 +17,16 @@ class UserSyncEntry(BaseModel):
     last_sync_at: str
 
 
+class Ack(BaseModel):
+    id: str
+    applied_at: float  # Unix time; decides which day the extra time belongs to
+
+
 class SyncRequest(BaseModel):
     users: List[UserSyncEntry]
-    # Ids of the commands the device has carried out. A device that sends this list, even
+    # The commands the device has carried out. A device that sends this list, even
     # an empty one, gets each command until it confirms it, so a lost reply loses nothing.
-    acks: Optional[List[str]] = None
+    acks: Optional[List[Ack]] = None
 
 
 def get_device_from_token(
@@ -48,10 +53,15 @@ def sync(
     config_out = {}
 
     if body.acks:
+        applied = {ack.id: ack.applied_at for ack in body.acks}
         confirmed = db.query(Command).join(ChildUser).filter(
-            ChildUser.device_id == device.id, Command.id.in_(body.acks), Command.picked_up_at.is_(None))
+            ChildUser.device_id == device.id, Command.id.in_(applied), Command.picked_up_at.is_(None))
+        now = datetime.now(timezone.utc)
         for cmd in confirmed:
-            cmd.picked_up_at = datetime.now(timezone.utc)
+            # The database holds naive UTC timestamps
+            created = cmd.created_at.replace(tzinfo=timezone.utc)
+            at = min(max(applied[cmd.id], created.timestamp()), now.timestamp())
+            cmd.picked_up_at = datetime.fromtimestamp(at, timezone.utc)
         db.flush()
 
     for entry in body.users:
