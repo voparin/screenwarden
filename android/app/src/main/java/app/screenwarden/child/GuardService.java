@@ -27,6 +27,8 @@ import org.json.JSONObject;
 
 import java.text.DateFormat;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -281,12 +283,13 @@ public class GuardService extends Service {
         String old = store.unsyncedDayBefore(day);
         String sentDay = old != null ? old : day;
         long seconds = store.used(sentDay);
+        Set<String> acks = store.acks();
         network.execute(() -> {
             JSONObject reply = null;
             boolean revoked = false;
             String problem = "Most nem érem el a szervert, hamarosan újra próbálom.";
             try {
-                reply = Api.sync(token, child, sentDay, seconds);
+                reply = Api.sync(token, child, sentDay, seconds, acks);
             } catch (Api.HttpError e) {
                 revoked = e.code == 401;
                 problem = e.code == 429 ? "Túl sok frissítés egymás után, várj egy percet."
@@ -306,6 +309,7 @@ public class GuardService extends Service {
                 if (current) syncStatus = disconnected || result != null ? "" : failure;
                 if (result == null) return;
                 store.markSynced(sentDay, seconds);
+                store.confirmed(acks);
                 try {
                     apply(result, child);
                     if (current) syncStatus = "Frissítve: " + DateFormat.getTimeInstance().format(new Date());
@@ -320,14 +324,21 @@ public class GuardService extends Service {
     private void apply(JSONObject reply, String child) throws JSONException {
         JSONArray commands = reply.getJSONArray("commands");
         long granted = 0;
+        Set<String> done = store.acks();
+        Set<String> ids = new HashSet<>();
         for (int i = 0; i < commands.length(); i++) {
             JSONObject command = commands.getJSONObject(i);
+            String id = command.getString("id");
+            if (done.contains(id) || !ids.add(id)) continue;
             if ("grant".equals(command.getString("type"))) {
                 granted += command.getJSONObject("payload").getLong("extra_seconds");
             }
         }
+        if (!ids.isEmpty()) {
+            store.addExtra(Clock.today(), granted, ids);
+            lastSync = 0; // Confirm it at once
+        }
         if (granted > 0) {
-            store.addExtra(Clock.today(), granted);
             Toast.makeText(this, "Kaptál még " + Policy.minutes(granted) + " időt.", Toast.LENGTH_LONG).show();
         }
         JSONObject config = reply.getJSONObject("config").optJSONObject(child);

@@ -106,6 +106,10 @@ public class FlowTest {
             assertTrue("Extra time did not unlock", device.wait(Until.gone(By.text(LOCK_TITLE)), 45_000));
             Store store = new Store(context);
             assertEquals(600, store.extra(Clock.today()));
+            // The first confirmation gets an error, so it has to be sent again
+            for (int i = 0; i < 450 && !(server.confirmed && store.acks().isEmpty()); i++) Thread.sleep(100);
+            assertTrue("The grant was not confirmed", server.confirmed && store.acks().isEmpty());
+            assertEquals(600, store.extra(Clock.today()));
             assertTrue(server.lastTotal >= 55 && server.lastTotal <= 75);
         } finally {
             Api.baseUrl = live;
@@ -135,6 +139,8 @@ public class FlowTest {
         volatile long lastTotal;
         volatile int syncs;
         volatile byte[] apk;
+        volatile boolean confirmed;
+        private boolean refusedOnce;
 
         FakeServer() throws Exception {
             new Thread(() -> {
@@ -176,9 +182,18 @@ public class FlowTest {
             } else {
                 syncs++;
                 lastTotal = json.getJSONArray("users").getJSONObject(0).getLong("total_seconds");
+                if (json.getJSONArray("acks").toString().equals("[\"1\"]")) {
+                    if (!refusedOnce) {
+                        refusedOnce = true;
+                        s.getOutputStream().write("HTTP/1.1 500 Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                                .getBytes("UTF-8"));
+                        return;
+                    }
+                    confirmed = true;
+                    grantSeconds = 0;
+                }
                 String commands = grantSeconds == 0 ? "" : "{\"id\":\"1\",\"username\":\"Teszt\",\"type\":\"grant\","
                         + "\"payload\":{\"extra_seconds\":" + grantSeconds + ",\"reason\":null}}";
-                grantSeconds = 0;
                 reply = "{\"commands\":[" + commands + "],\"config\":{\"Teszt\":{\"daily_limit_minutes\":1,"
                         + "\"warning_minutes\":0,\"grace_minutes\":0}}}";
             }

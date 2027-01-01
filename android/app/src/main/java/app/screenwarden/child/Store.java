@@ -3,6 +3,9 @@ package app.screenwarden.child;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.HashSet;
+import java.util.Set;
+
 /** Everything the app remembers. Written from the main thread only. */
 final class Store {
     private static final int KEPT_DAYS = 14;
@@ -40,8 +43,21 @@ final class Store {
 
     long extra(String day) { return prefs.getLong("extra_" + day, 0); }
 
-    void addExtra(String day, long seconds) {
-        prefs.edit().putLong("extra_" + day, extra(day) + seconds).commit();
+    /** Both in one step, so that a grant is never kept without its id or the other way round. */
+    void addExtra(String day, long seconds, Set<String> ids) {
+        Set<String> all = acks();
+        all.addAll(ids);
+        prefs.edit().putLong("extra_" + day, extra(day) + seconds).putStringSet("acks", all).commit();
+    }
+
+    /** Commands carried out, which the server does not know yet. */
+    Set<String> acks() { return new HashSet<>(prefs.getStringSet("acks", new HashSet<>())); }
+
+    void confirmed(Set<String> ids) {
+        if (ids.isEmpty()) return;
+        Set<String> left = acks();
+        left.removeAll(ids);
+        prefs.edit().putStringSet("acks", left).commit();
     }
 
     void markSynced(String day, long seconds) {

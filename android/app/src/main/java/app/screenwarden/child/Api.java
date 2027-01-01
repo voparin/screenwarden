@@ -14,6 +14,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.Collection;
 
 final class Api {
     static volatile String baseUrl = "https://screenwarden-cloud.onrender.com";
@@ -37,11 +38,12 @@ final class Api {
         return post("/devices/register", null, body).getString("device_token");
     }
 
-    static JSONObject sync(String token, String child, String day, long seconds)
+    static JSONObject sync(String token, String child, String day, long seconds, Collection<String> acks)
             throws IOException, JSONException {
         JSONObject entry = new JSONObject().put("username", child).put("date", day)
                 .put("total_seconds", seconds).put("last_sync_at", day);
-        return post("/sync", token, new JSONObject().put("users", new JSONArray().put(entry)));
+        return post("/sync", token, new JSONObject().put("users", new JSONArray().put(entry))
+                .put("acks", new JSONArray(acks)));
     }
 
     static void download(String path, File to) throws IOException {

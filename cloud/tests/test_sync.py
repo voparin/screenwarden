@@ -92,3 +92,32 @@ def test_sync_returns_config(client, db_session):
     db_session.commit()
     r = client.post("/sync", json={"users": [{"username": "jakob", "date": "2026-08-28", "total_seconds": 0, "last_sync_at": "2026-08-28T10:01:00Z"}]}, headers={"X-Device-Token": token})
     assert r.json()["config"]["jakob"]["daily_limit_minutes"] == 90
+
+
+def test_sync_repeats_commands_until_confirmed(client, db_session):
+    device, token = setup_device(db_session)
+    other = Device(family_id=device.family_id, name="Tablet", device_token=generate_device_token())
+    db_session.add(other)
+    user = ChildUser(device_id=device.id, username="jakob")
+    db_session.add(user)
+    db_session.flush()
+    cmd = Command(user_id=user.id, type="grant", payload={"extra_seconds": 300})
+    db_session.add(cmd)
+    db_session.commit()
+    cmd_id = cmd.id
+
+    def sync(acks, token=token, username="jakob"):
+        r = client.post("/sync", json={"acks": acks, "users": [{
+            "username": username, "date": "2026-08-28", "total_seconds": 0, "last_sync_at": "x"}]},
+            headers={"X-Device-Token": token})
+        assert r.status_code == 200
+        return [c["id"] for c in r.json()["commands"]]
+
+    assert sync([]) == [cmd_id]
+    # Another device cannot confirm it
+    assert sync([cmd_id], other.device_token, "anna") == []
+    assert sync([]) == [cmd_id]
+    assert sync([cmd_id, "no-such-id"]) == []
+    assert sync([]) == []
+    db_session.expire_all()
+    assert db_session.get(Command, cmd_id).picked_up_at is not None
