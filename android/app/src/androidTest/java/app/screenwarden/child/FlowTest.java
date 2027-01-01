@@ -107,11 +107,11 @@ public class FlowTest {
             assertTrue("Extra time did not unlock", device.wait(Until.gone(By.text(LOCK_TITLE)), 45_000));
             Store store = new Store(context);
             assertEquals(600, store.extra(Clock.today()));
+            assertTrue("Counted " + server.lastTotal, server.lastTotal >= 55 && server.lastTotal <= 75);
             // The first confirmation gets an error, so it has to be sent again
             for (int i = 0; i < 450 && !(server.confirmed && store.acks().isEmpty()); i++) Thread.sleep(100);
             assertTrue("The grant was not confirmed", server.confirmed && store.acks().isEmpty());
             assertEquals(600, store.extra(Clock.today()));
-            assertTrue(server.lastTotal >= 55 && server.lastTotal <= 75);
         } finally {
             Api.baseUrl = live;
             context.stopService(new Intent(context, GuardService.class));
