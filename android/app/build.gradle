@@ -7,8 +7,9 @@ android {
         applicationId "app.screenwarden.child"
         minSdk 23
         targetSdk 28
-        versionCode 2
-        versionName "0.1.1"
+        // Phones only update to a higher code; the property is for the update test
+        versionCode((findProperty("versionCode") ?: 3) as int)
+        versionName "0.2.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {

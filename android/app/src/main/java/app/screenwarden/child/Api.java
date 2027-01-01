@@ -5,6 +5,8 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -37,6 +39,22 @@ final class Api {
         JSONObject entry = new JSONObject().put("username", child).put("date", day)
                 .put("total_seconds", seconds).put("last_sync_at", day);
         return post("/sync", token, new JSONObject().put("users", new JSONArray().put(entry)));
+    }
+
+    static void download(String path, File to) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(baseUrl + path).openConnection();
+        try {
+            c.setConnectTimeout(20_000);
+            c.setReadTimeout(READ_TIMEOUT_MS);
+            int code = c.getResponseCode();
+            if (code != 200) throw new HttpError(code);
+            try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(to)) {
+                byte[] chunk = new byte[16384];
+                for (int n; (n = in.read(chunk)) > 0; ) out.write(chunk, 0, n);
+            }
+        } finally {
+            c.disconnect();
+        }
     }
 
     private static JSONObject post(String path, String token, JSONObject body)

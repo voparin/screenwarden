@@ -120,7 +120,7 @@ public class FlowTest {
         return found;
     }
 
-    private void screenshot(String name) throws Exception {
+    static void screenshot(String name) throws Exception {
         try (ParcelFileDescriptor out = InstrumentationRegistry.getInstrumentation().getUiAutomation()
                 .executeShellCommand("screencap -p /data/local/tmp/" + name + ".png")) {
             new ParcelFileDescriptor.AutoCloseInputStream(out).read();
@@ -128,12 +128,13 @@ public class FlowTest {
     }
 
     /** Answers like the cloud backend: one minute of limit, no grace. */
-    private static final class FakeServer implements AutoCloseable {
+    static final class FakeServer implements AutoCloseable {
         final ServerSocket socket = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"));
         volatile JSONObject registered;
         volatile long grantSeconds;
         volatile long lastTotal;
         volatile int syncs;
+        volatile byte[] apk;
 
         FakeServer() throws Exception {
             new Thread(() -> {
@@ -155,6 +156,15 @@ public class FlowTest {
             int length = 0;
             for (String h; !(h = in.readLine()).isEmpty(); ) {
                 if (h.toLowerCase().startsWith("content-length:")) length = Integer.parseInt(h.substring(15).trim());
+            }
+            if (path.equals("/app")) {
+                byte[] file = apk;
+                if (file == null) return;
+                s.getOutputStream().write(("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
+                        + file.length + "\r\n\r\n").getBytes("UTF-8"));
+                s.getOutputStream().write(file);
+                s.getOutputStream().flush();
+                return;
             }
             char[] body = new char[length];
             for (int n = 0; n < length; ) n += in.read(body, n, length - n);

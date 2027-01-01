@@ -35,6 +35,7 @@ public class GuardService extends Service {
     private static final String TAG = "ScreenWarden";
     private static final int STATUS_ID = 1;
     private static final int ALERT_ID = 2;
+    private static final int UPDATE_ID = 3;
     private static final long TICK_MS = 1000;
     private static final long SYNC_MS = 30_000;
     private static final long SAVE_SECONDS = 10;
@@ -63,6 +64,7 @@ public class GuardService extends Service {
     private long lastSync;
     private long blindDialUntil;
     private boolean syncing;
+    private boolean checkingUpdate;
     private Policy.State state;
     private String statusText = "";
 
@@ -193,6 +195,29 @@ public class GuardService extends Service {
         if (interactive && !syncing && store.token() != null && (lastSync == 0 || now - lastSync >= SYNC_MS)) {
             sync(now);
         }
+        if (interactive && !checkingUpdate && Updater.due()) checkUpdate();
+    }
+
+    private void checkUpdate() {
+        checkingUpdate = true;
+        network.execute(() -> {
+            try {
+                Updater.check(this);
+            } catch (Exception e) {
+                Log.w(TAG, "Update check failed: " + e);
+            }
+            main.post(() -> {
+                checkingUpdate = false;
+                if (Updater.ready == null) {
+                    notifications.cancel(UPDATE_ID);
+                    return;
+                }
+                Notification n = notification("status", "Új verzió érhető el (" + Updater.ready
+                        + "). Koppints ide a telepítéshez.", false);
+                n.flags = n.flags & ~Notification.FLAG_ONGOING_EVENT | Notification.FLAG_AUTO_CANCEL;
+                notifications.notify(UPDATE_ID, n);
+            });
+        });
     }
 
     private void lock(long now) {
