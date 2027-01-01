@@ -148,6 +148,7 @@ public class MainActivity extends Activity {
             main.post(() -> {
                 if (newToken != null) {
                     store.pair(newToken, child);
+                    GuardService.syncStatus = "";
                     GuardService.start(this);
                 }
                 if (isDestroyed()) return;
@@ -168,6 +169,9 @@ public class MainActivity extends Activity {
             GuardService.syncStatus = "Frissítés…";
             GuardService.start(this);
             showToday();
+            // The server takes only so many requests a minute
+            now.setEnabled(false);
+            main.postDelayed(() -> now.setEnabled(true), 10_000);
         });
         box.addView(now);
         synced = text("", 14);
