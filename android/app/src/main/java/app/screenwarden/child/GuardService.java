@@ -200,7 +200,8 @@ public class GuardService extends Service {
 
     private void checkUpdate() {
         checkingUpdate = true;
-        network.execute(() -> {
+        // Not on the network thread: a slow download must not hold up extra time
+        new Thread(() -> {
             try {
                 Updater.check(this);
             } catch (Exception e) {
@@ -217,7 +218,7 @@ public class GuardService extends Service {
                 n.flags = n.flags & ~Notification.FLAG_ONGOING_EVENT | Notification.FLAG_AUTO_CANCEL;
                 notifications.notify(UPDATE_ID, n);
             });
-        });
+        }).start();
     }
 
     private void lock(long now) {

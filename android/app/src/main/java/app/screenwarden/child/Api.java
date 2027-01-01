@@ -1,5 +1,7 @@
 package app.screenwarden.child;
 
+import android.os.SystemClock;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -19,6 +21,7 @@ final class Api {
     // The free server sleeps when idle and needs up to a minute to wake. It hands
     // out extra time only once, so giving up early would lose it.
     private static final int READ_TIMEOUT_MS = 90_000;
+    private static final long DOWNLOAD_LIMIT_MS = 180_000;
 
     static final class HttpError extends IOException {
         final int code;
@@ -42,6 +45,7 @@ final class Api {
     }
 
     static void download(String path, File to) throws IOException {
+        long deadline = SystemClock.elapsedRealtime() + DOWNLOAD_LIMIT_MS;
         HttpURLConnection c = (HttpURLConnection) new URL(baseUrl + path).openConnection();
         try {
             c.setConnectTimeout(20_000);
@@ -50,7 +54,10 @@ final class Api {
             if (code != 200) throw new HttpError(code);
             try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(to)) {
                 byte[] chunk = new byte[16384];
-                for (int n; (n = in.read(chunk)) > 0; ) out.write(chunk, 0, n);
+                for (int n; (n = in.read(chunk)) > 0; ) {
+                    if (SystemClock.elapsedRealtime() > deadline) throw new IOException("The download is too slow");
+                    out.write(chunk, 0, n);
+                }
             }
         } finally {
             c.disconnect();
