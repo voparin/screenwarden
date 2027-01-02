@@ -242,3 +242,5 @@ def test_an_installed_version_that_does_not_work_is_told(parent):
         assert "update" not in parent.sync(new, update_failed=failed)
         device = parent.device()
         assert (device["version"], device["update_error"]) == ("0.10.0", failed["error"])
+    parent.sync(new)  # the installer ran again
+    assert parent.device()["update_error"] is None

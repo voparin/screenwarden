@@ -55,6 +55,8 @@ stop_update() {
   fi
   # Last, because it tells whether to go back: this may be interrupted and run again
   rm -f /var/lib/screenwarden/update-request.json
+  # Whatever went wrong before, this installation is a new start
+  rm -f /var/lib/screenwarden/update-result.json
   systemctl disable screenwarden-update 2>/dev/null || true
   rm -f /etc/systemd/system/screenwarden-update.service
 }
