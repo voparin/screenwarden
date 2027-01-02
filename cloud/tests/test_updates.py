@@ -1,10 +1,17 @@
 import io
+import os
+import threading
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
 
 from cloud import releases
-from cloud.db.models import Device
+from cloud.api.app import create_app
+from cloud.db.models import Base, Device, Family
+from cloud.db.session import get_db
 
 LINUX = {"platform": "linux", "version": "0.5.0"}
 
@@ -179,3 +186,46 @@ def test_newest_version_comes_from_pypi_and_is_kept(monkeypatch):
         waiting.clear()
     assert releases.newer_than("0.5.9") == "0.6.0"
     assert releases.newer_than("0.6.0") is None
+
+
+@pytest.mark.skipif(not os.getenv("TEST_POSTGRES_URL"), reason="CI only")
+def test_a_request_made_during_a_sync_is_not_lost():
+    engine = create_engine(os.environ["TEST_POSTGRES_URL"])
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, autoflush=False)
+    app = create_app()
+
+    def get_session():
+        with sessions() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = get_session
+    try:
+        with sessions() as db:
+            family = Family(email="race@test.com", password_hash="x")
+            db.add(family)
+            db.flush()
+            db.add(Device(id="d", family_id=family.id, name="Laptop", device_token="t", platform="linux",
+                          version="0.5.0", update_id="first", update_version="0.10.0",
+                          update_requested_at=datetime(2027, 1, 1)))
+            db.commit()
+        with TestClient(app) as client, sessions() as parent:
+            # The parent's request is under way when the report about the first one arrives
+            device = parent.query(Device).with_for_update().one()
+            device.update_id = "second"
+            parent.flush()
+            replies = []
+            body = {"users": [], "client": LINUX, "update_failed": {"id": "first", "error": "x"}}
+            sync = threading.Thread(target=lambda: replies.append(
+                client.post("/sync", json=body, headers={"X-Device-Token": "t"})))
+            sync.start()
+            sync.join(1)
+            assert sync.is_alive()
+            parent.commit()
+            sync.join(20)
+        assert replies[0].json()["update"]["id"] == "second"
+    finally:
+        with engine.begin() as connection:
+            connection.execute(text("DROP SCHEMA public CASCADE"))
+            connection.execute(text("CREATE SCHEMA public"))
+        engine.dispose()

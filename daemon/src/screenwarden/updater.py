@@ -16,6 +16,8 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 VENV = Path("/opt/screenwarden")
@@ -26,8 +28,8 @@ RESULT_FILE = Path("/var/lib/screenwarden/update-result.json")
 LOCK_FILE = Path("/run/screenwarden/update.lock")
 # The daemon writes its status twice a minute
 START_TIMEOUT_SECONDS = 90
-# The free server may have to wake up first
-CLOUD_TIMEOUT_SECONDS = 300
+# How many times the server may answer us, 10 seconds apart, before the new version reached it
+SERVER_ANSWERS = 30
 
 
 class UpdateError(Exception):
@@ -80,6 +82,10 @@ def discard(path: Path):
         remove(beside("broken"))
 
 
+def parse(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
 def installed() -> str:
     code = "from importlib.metadata import version; print(version('screenwarden'))"
     return subprocess.run([VENV / "bin/python", "-I", "-c", code], cwd="/", check=True, timeout=60,
@@ -126,24 +132,44 @@ def start():
         print(f"screenwarden install: {e}", flush=True)
 
 
-def check(version: str, cloud: bool = True):
-    """Returns once one process of this version went through its loop twice, and reached the cloud."""
+def answers(server: str) -> bool:
+    try:
+        urllib.request.urlopen(server, timeout=60).close()
+    except urllib.error.HTTPError:
+        pass
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def check(version: str, server: str | None):
+    """Returns once one process of this version went through its loop twice, and reached the server if given.
+
+    Without internet it waits: the limits work, and that is not the new version's fault.
+    """
     first = None
     looped = False
-    started = time.monotonic()
-    while time.monotonic() - started < (CLOUD_TIMEOUT_SECONDS if looped else START_TIMEOUT_SECONDS):
+    answered = 0
+    deadline = time.monotonic() + START_TIMEOUT_SECONDS
+    while looped or time.monotonic() < deadline:
         status = read(STATUS_FILE)
         if status.get("version") == version and "pid" in status and "updated_at" in status:
             if first is None or first["pid"] != status["pid"]:
+                if looped:  # it did crash after all
+                    deadline = time.monotonic() + START_TIMEOUT_SECONDS
                 first, looped = status, False
             # Not "later": the clock may be set back meanwhile
             elif status["updated_at"] != first["updated_at"]:
                 looped = True
-            if looped and (status.get("cloud_ok_at") or not cloud):
+            if looped and (status.get("cloud_ok_at") or not server):
                 return
-        time.sleep(1)
-    # Without the cloud the parent could not even send the next update
-    raise UpdateError("the new version did not reach the server" if looped else "the new version did not start")
+        if looped:
+            answered += answers(server)
+            if answered > SERVER_ANSWERS:
+                # Then the parent could not even send the next update
+                raise UpdateError("the new version did not reach the server")
+        time.sleep(10 if looped else 1)
+    raise UpdateError("the new version did not start")
 
 
 def run(request: dict):
@@ -157,8 +183,9 @@ def run(request: dict):
     if request.get("phase", "prepare") == "prepare":
         # Asked here and not when the parent pressed the button: the installer may have run since
         request["from"] = installed()
-        if request["from"] != request["asked_by"]:
-            print(f"{request['from']} was installed meanwhile", flush=True)
+        if parse(request["from"]) >= parse(version):
+            print(f"{request['from']} is installed already", flush=True)
+            start()
             return
         try:
             for leftover in ("new", "old"):
@@ -173,7 +200,7 @@ def run(request: dict):
         try:
             replace_with(beside("new"), aside=beside("old"))
             start()
-            check(version)
+            check(version, request["server"])
         except Exception as e:
             print(f"Check failed: {e!r}", flush=True)
             request["error"] = str(e) if isinstance(e, UpdateError) else type(e).__name__
@@ -186,7 +213,7 @@ def run(request: dict):
         replace_with(beside("old"), aside=beside("broken"))
         start()
         try:
-            check(request["from"], cloud=False)
+            check(request["from"], server=None)
         except UpdateError:
             raise RuntimeError("the old version is not running yet")
         for leftover in ("new", "broken"):

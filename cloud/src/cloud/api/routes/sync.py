@@ -65,6 +65,8 @@ def sync(
     commands_out = []
     config_out = {}
 
+    # The parent may be asking for an update right now, see update_device
+    db.refresh(device, with_for_update=True)
     # Devices leave this out until an update has proven itself
     if body.client:
         if body.client.version != device.version:

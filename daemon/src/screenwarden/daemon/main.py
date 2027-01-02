@@ -79,7 +79,7 @@ def run():
     # must not bring the config file's limits back.
     cloud_users: dict[str, UserConfig] = _load_cloud_limits() if cloud else {}
     saved_cloud_users = dict(cloud_users)
-    updates = Updates()
+    updates = Updates(config.cloud.api_url)
 
     def rebuild_trackers():
         for username, user_cfg in cloud_users.items():

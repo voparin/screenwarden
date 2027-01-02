@@ -39,15 +39,14 @@ WantedBy=multi-user.target
 """
 
 
-def _parse(text: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in text.split("."))
-
-
 def _systemctl(*args: str):
     subprocess.run(["systemctl", *args], check=True, capture_output=True, timeout=30)
 
 
 class Updates:
+    def __init__(self, server: str):
+        self._server = server
+
     def running(self) -> bool:
         return updater.REQUEST_FILE.exists()
 
@@ -78,12 +77,11 @@ class Updates:
                 "id": wanted["id"],
                 "error": str(e) if isinstance(e, updater.UpdateError) else "the update could not be started"})
 
-    @staticmethod
-    def _start(update_id: str, target: str):
+    def _start(self, update_id: str, target: str):
         if not updater.VENV.is_dir() or not updater.VENV.samefile(sys.prefix):
             raise updater.UpdateError("not installed with the installer")
         # Only ever forward, and only to a plain release
-        if not re.fullmatch(r"\d{1,5}(\.\d{1,5}){1,3}", target) or _parse(target) <= _parse(VERSION):
+        if not re.fullmatch(r"\d{1,5}(\.\d{1,5}){1,3}", target) or updater.parse(target) <= updater.parse(VERSION):
             raise updater.UpdateError("not a newer version")
         logger.info("Updating to %s", target)
         updater.write_text(UPDATER_COPY, Path(updater.__file__).read_text())
@@ -93,5 +91,5 @@ class Updates:
         _systemctl("enable", "--quiet", UNIT)
         if HOLD_FILE.exists():
             return  # the installer started meanwhile; the cloud asks again
-        updater.write(updater.REQUEST_FILE, {"id": update_id, "version": target, "asked_by": VERSION})
+        updater.write(updater.REQUEST_FILE, {"id": update_id, "version": target, "server": self._server})
         _systemctl("start", "--no-block", UNIT)

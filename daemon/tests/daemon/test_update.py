@@ -41,13 +41,13 @@ def finish(error=None):
 
 
 def test_each_request_is_tried_once(systemctl, files):
-    updates = Updates()
+    updates = Updates("http://s")
     updates.handle(None)
     assert systemctl == [] and updates.proven_version() == "0.5.0"
 
     updates.handle({"id": "a", "version": "0.10.0"})
     assert systemctl[-1] == ("start", "--no-block", "screenwarden-update.service")
-    assert updater.read(updater.REQUEST_FILE) == {"id": "a", "version": "0.10.0", "asked_by": "0.5.0"}
+    assert updater.read(updater.REQUEST_FILE) == {"id": "a", "version": "0.10.0", "server": "http://s"}
     assert str(files / "updater.py") in (files / "update.service").read_text()
     compile((files / "updater.py").read_text(), "updater.py", "exec")
 
@@ -55,11 +55,11 @@ def test_each_request_is_tried_once(systemctl, files):
     started = systemctl.copy()
     systemctl.clear()
     for request in ("a", "b"):
-        Updates().handle({"id": request, "version": "0.10.0"})
+        Updates("http://s").handle({"id": request, "version": "0.10.0"})
     assert set(systemctl) == {("start", "--no-block", "screenwarden-update.service")}
     assert updater.read(updater.REQUEST_FILE)["id"] == "a"
     systemctl.clear()
-    assert Updates().proven_version() is None and updates.failed() is None
+    assert Updates("http://s").proven_version() is None and updates.failed() is None
 
     finish(error="no network")
     assert updates.failed() == {"id": "a", "error": "no network"}
@@ -78,15 +78,15 @@ def test_each_request_is_tried_once(systemctl, files):
 
 @pytest.mark.parametrize("version", ["0.5.0", "0.4.9", "0.6.0.dev1", "--index-url=http://x", "1.0 evil"])
 def test_only_newer_releases_are_installed(systemctl, version):
-    Updates().handle({"id": "a", "version": version})
+    Updates("http://s").handle({"id": "a", "version": version})
     assert systemctl == []
-    assert Updates().failed() == {"id": "a", "error": "not a newer version"}
+    assert Updates("http://s").failed() == {"id": "a", "error": "not a newer version"}
 
 
 def test_gives_way_to_an_installer_that_just_started(systemctl, monkeypatch, files):
     monkeypatch.setattr(update, "_systemctl", lambda *args: (files / "no-update").touch())
-    Updates().handle({"id": "a", "version": "0.6.0"})
-    assert not Updates().running() and updater.read(updater.RESULT_FILE) == {}
+    Updates("http://s").handle({"id": "a", "version": "0.6.0"})
+    assert not Updates("http://s").running() and updater.read(updater.RESULT_FILE) == {}
 
 
 def test_every_failed_start_is_reported(systemctl, monkeypatch, tmp_path):
@@ -94,13 +94,13 @@ def test_every_failed_start_is_reported(systemctl, monkeypatch, tmp_path):
         raise FileNotFoundError("systemctl")
 
     monkeypatch.setattr(update, "_systemctl", broken)
-    Updates().handle({"id": "a", "version": "0.6.0"})
-    assert Updates().failed() == {"id": "a", "error": "the update could not be started"}
-    assert not Updates().running()
+    Updates("http://s").handle({"id": "a", "version": "0.6.0"})
+    assert Updates("http://s").failed() == {"id": "a", "error": "the update could not be started"}
+    assert not Updates("http://s").running()
 
     monkeypatch.setattr(updater, "VENV", tmp_path / "missing")
-    Updates().handle({"id": "b", "version": "0.6.0"})
-    assert Updates().failed() == {"id": "b", "error": "not installed with the installer"}
+    Updates("http://s").handle({"id": "b", "version": "0.6.0"})
+    assert Updates("http://s").failed() == {"id": "b", "error": "not installed with the installer"}
 
 
 # --- The updater itself ---
@@ -135,20 +135,20 @@ def venv(tmp_path, monkeypatch):
 
     fake.old_works = True
 
-    def check(version, cloud=True):
+    def check(version, server):
         text = (path / "bin/screenwarden").read_text()
         if version == "0.5.0":
-            assert "old" in text and not cloud
+            assert "old" in text and not server
             if not fake.old_works:
                 raise updater.UpdateError("the new version did not start")
             return
-        assert "new" in text and cloud
+        assert "new" in text and server == "http://s"
         if not fake.works:
             raise updater.UpdateError("the new version did not start")
 
     monkeypatch.setattr(updater, "check", check)
     monkeypatch.setattr(updater, "installed", lambda: fake.version)
-    updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0", "asked_by": "0.5.0"})
+    updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0", "server": "http://s"})
     return fake
 
 
@@ -164,11 +164,13 @@ def test_the_new_version_takes_the_place_of_the_old(venv):
     updater.main()  # nothing to do
 
 
-def test_what_was_installed_by_hand_meanwhile_stays(venv):
-    venv.version = "0.5.1"
+def test_what_is_installed_already_is_only_started(venv, monkeypatch):
+    started = []
+    monkeypatch.setattr(updater, "start", lambda: started.append(1))
+    venv.version = "0.7.0"
     updater.main()
     assert outcome() == {"id": "a", "error": None}
-    assert venv.content().endswith("old\n")
+    assert venv.content().endswith("old\n") and started
 
 
 def test_an_unreadable_request_is_dropped(venv):
@@ -216,7 +218,7 @@ def test_finishes_after_a_power_cut_at_any_point(venv, monkeypatch, good):
     while True:
         (venv.path / "bin/screenwarden").write_text(f"#!{venv.path}/bin/python\nold\n")
         updater.RESULT_FILE.unlink(missing_ok=True)
-        updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0", "asked_by": "0.5.0"})
+        updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0", "server": "http://s"})
         steps.left = at
         try:
             updater.main()
@@ -275,33 +277,37 @@ def test_a_failed_way_back_keeps_the_old_version_and_is_repeated(venv, monkeypat
     assert outcome()["error"] and venv.content().endswith("old\n")
 
 
-def test_check_wants_two_rounds_of_one_process_and_the_cloud(monkeypatch):
+def test_check_wants_two_rounds_of_one_process_and_the_server(monkeypatch):
     clock = [0.0]
     rounds = []
 
     def sleep(seconds):
         clock[0] += seconds
-        if rounds and clock[0] >= rounds[0][0]:
+        while rounds and clock[0] >= rounds[0][0]:
             updater.STATUS_FILE.write_text(json.dumps(rounds.pop(0)[1]))
 
-    def run(*statuses, cloud=False):
+    def run(*statuses, server=None, online_from=0):
         """What is wrong with (when, version, pid, cloud_ok_at) statuses."""
         updater.STATUS_FILE.unlink(missing_ok=True)
         clock[0] = 0
+        monkeypatch.setattr(updater, "answers", lambda server: clock[0] >= online_from)
         # The computer's own clock runs backwards here
-        rounds[:] = [(at, {"version": v, "pid": pid, "updated_at": 5000 - at, "cloud_ok_at": ok})
+        rounds[:] = [(at, {"version": v, "pid": pid, "updated_at": 50000 - at, "cloud_ok_at": ok})
                      for at, v, pid, ok in statuses]
         try:
-            updater.check("0.6.0", cloud)
+            updater.check("0.6.0", server)
         except updater.UpdateError as e:
             return str(e)
 
     monkeypatch.setattr(updater.time, "sleep", sleep)
     monkeypatch.setattr(updater.time, "monotonic", lambda: clock[0])
-    start, server = "the new version did not start", "the new version did not reach the server"
+    no_start, no_server = "the new version did not start", "the new version did not reach the server"
     good = [(35, "0.6.0", 2, None), (65, "0.6.0", 2, None)]
     assert run((1, "0.5.0", 1, 9), (31, "0.5.0", 1, 9), *good) is None
-    assert run((5, "0.6.0", 2, 9)) == start
-    assert run(*[(pid * 10, "0.6.0", pid, 9) for pid in range(1, 40)]) == start, "it keeps crashing"
-    assert run(*good, cloud=True) == server
-    assert run(*good, (200, "0.6.0", 2, 9), cloud=True) is None
+    assert run((5, "0.6.0", 2, 9)) == no_start
+    assert run(*[(pid * 10, "0.6.0", pid, 9) for pid in range(1, 40)]) == no_start, "it keeps crashing"
+    assert run(*good, server="x") == no_server
+    assert run(*good, (200, "0.6.0", 2, 9), server="x") is None
+    # Hours without internet are not its fault
+    assert run(*good, (20000, "0.6.0", 2, 9), server="x", online_from=19900) is None
+    assert run(*good, server="x", online_from=19900) == no_server

@@ -151,7 +151,7 @@ def update_device(
     db: Session = Depends(get_db),
 ):
     """The device gets this with its next sync, see sync.py."""
-    device = db.query(Device).filter_by(id=device_id, family_id=family_id).first()
+    device = db.query(Device).filter_by(id=device_id, family_id=family_id).with_for_update().first()
     if not device:
         raise HTTPException(status_code=404, detail="Device not found")
     if not device.update_id or update_overdue(device):
