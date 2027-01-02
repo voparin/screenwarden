@@ -40,6 +40,8 @@ def run():
     try:
         Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
         db = Database(DB_PATH)
+        # One child must not see what the other one did
+        os.chmod(DB_PATH, 0o600)
         db.init_schema()
     except Exception:
         logger.exception("Failed to initialize database — failing safe (no time granted)")
@@ -117,6 +119,8 @@ def run():
 
     running = True
     cloud_ok_at: float | None = None
+    revoked = False
+    cleaned_on: date | None = None
 
     def handle_signal(signum, frame):
         nonlocal running
@@ -137,6 +141,10 @@ def run():
             now = datetime.now()
             today = date.today()
 
+            if cleaned_on != today:
+                db.forget_old_apps(today)
+                cleaned_on = today
+
             for username, tracker in trackers.items():
                 detector = detectors[username]
                 enforcer = enforcers[username]
@@ -147,7 +155,7 @@ def run():
                 if tracker.state != prev_state:
                     _handle_state_change(tracker.state, prev_state, enforcer, tracker)
                 # Kept only for the parent page
-                if active and cloud:
+                if active and cloud and not revoked:
                     try:
                         db.add_app_seconds(username, today, running_apps(username), TICK_SECONDS, pairing)
                     except Exception:
@@ -168,7 +176,9 @@ def run():
                     )
                     if result.ok:
                         cloud_ok_at = time.time()
+                        revoked = False
                     if result.revoked:
+                        revoked = True
                         # Back to the limits set on this computer
                         cloud_users.clear()
                     for cmd in result.commands:
@@ -215,7 +225,8 @@ def run():
                     logger.exception("Could not update")
 
             _write_status(trackers, db, today, cloud_ok_at)
-            _write_tray_statuses(trackers, db, today, config.cloud.api_url if cloud else None, pairing)
+            _write_tray_statuses(trackers, db, today, config.cloud.api_url if cloud else None,
+                                 pairing if cloud and not revoked else None)
 
         except Exception:
             logger.exception("Unhandled error in daemon loop")
@@ -309,7 +320,7 @@ def _private_gid(username: str) -> int:
 
 
 def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date, parent_page: str | None,
-                         pairing: str = ""):
+                         pairing: str | None = None):
     """What the tray icon shows: one file per child for them, one more for admins."""
     for_child = Path(TRAY_DIR)
     for_admins = for_child / "admin"
@@ -334,7 +345,7 @@ def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date
         }
         try:
             # Nobody is watched in secret
-            own = {**status, "apps": db.get_apps(username, today, pairing)[:5]} if parent_page else status
+            own = {**status, "apps": db.get_apps(username, today, pairing)[:5]} if pairing else status
             _write_json(for_child / f"{username}.json", own, _private_gid(username))
             _write_json(for_admins / f"{username}.json", {**status, "parent_page": parent_page}, _admin_gid())
         except (OSError, KeyError) as e:

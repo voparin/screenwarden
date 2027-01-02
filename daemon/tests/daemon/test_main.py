@@ -280,8 +280,10 @@ def test_apps_go_to_the_cloud_and_never_stop_the_limit(tmp_path, tray_dir, broke
     ):
         daemon_main.run()
     assert locks
+    assert (tmp_path / "usage.db").stat().st_mode & 0o777 == 0o600
     assert sent == ([[], []] if broken else [[{"name": "Firefox", "seconds": s}] for s in (30, 60)])
     status = json.loads((tmp_path / "status.json").read_text())
     assert bool(status["cloud_ok_at"]) != broken
-    assert json.loads((tray_dir / "jakob.json").read_text())["apps"] == sent[-1]
+    # Disconnected, nobody sees them, and the child is not told otherwise
+    assert json.loads((tray_dir / "jakob.json").read_text()).get("apps") == (None if broken else sent[-1])
     assert "apps" not in json.loads((tray_dir / "admin" / "jakob.json").read_text())

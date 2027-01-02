@@ -33,6 +33,9 @@ def test_running_apps(tmp_path, monkeypatch):
     files.mkdir()
     monkeypatch.setattr(apps, "CGROUPS", tmp_path)
     monkeypatch.setattr(apps, "DESKTOP_FILES", [tmp_path / "missing", files])
+    monkeypatch.setattr(apps, "AUTOSTART_FILES", tmp_path / "autostart")
+    (tmp_path / "autostart").mkdir()
+    (tmp_path / "autostart/screenwarden-tray.desktop").write_text("[Desktop Entry]\nName=Tray\nExec=/usr/games/steam\n")
     assert apps.running_apps(me.pw_name) == apps.Running()
     assert apps.running_apps("nobody-by-this-name") == apps.Running()
 
@@ -59,6 +62,7 @@ def test_running_apps(tmp_path, monkeypatch):
     group("dbus-:1.2-org.gnome.Something@0.service")
     group("app-steam@autostart.service")
     group(r"app-screenwarden\x2dtray@autostart.service")
+    group(r"app-gnome-screenwarden\x2dtray-2301.scope")
     group("app-com.google.Chrome-77.scope")
     group("app-gnome-helper-3.scope")
     group("app-gnome-closed-4.scope", populated=0)
