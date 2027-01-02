@@ -173,7 +173,7 @@ def test_apps_of_each_day(client, db_session):
     assert get_today(client, user, token)["has_apps"] is False
     sync(apps_entry(today - timedelta(days=1), many))
     assert get_today(client, user, token)["has_apps"] is True, "yesterday's can be opened today"
-    sync(apps_entry(today, [{"name": "Chrome", "seconds": 5}, {"name": "YouTube", "seconds": 90}], current_app="YouTube"))
+    sync(apps_entry(today, [{"name": "Chrome", "seconds": 5}, {"name": "You\0Tube", "seconds": 90}], current_app="You\0Tube"))
     got = get_today(client, user, token)
     assert got["apps"] == [{"name": "YouTube", "seconds": 90}, {"name": "Chrome", "seconds": 5}]
     assert got["current_app"] == "YouTube"

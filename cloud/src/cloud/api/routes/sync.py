@@ -56,9 +56,14 @@ class SyncRequest(BaseModel):
     update_failed: Optional[UpdateFailed] = None
 
 
+def clean_name(name: str) -> str:
+    """Apps name themselves, and Postgres refuses some characters, which would fail the whole sync."""
+    return "".join(c for c in name if c.isprintable())[:MAX_APP_NAME]
+
+
 def clean(apps: List[AppEntry]) -> list[dict]:
     longest = sorted((a for a in apps if a.seconds > 0), key=lambda a: -a.seconds)[:MAX_APPS]
-    return [{"name": a.name[:MAX_APP_NAME], "seconds": min(a.seconds, 86400)} for a in longest]
+    return [{"name": clean_name(a.name), "seconds": min(a.seconds, 86400)} for a in longest]
 
 
 def get_device_from_token(
@@ -156,7 +161,7 @@ def sync(
                 total_seconds=entry.total_seconds,
             )
             db.add(usage)
-        user.current_app = entry.current_app[:MAX_APP_NAME] if entry.current_app else None
+        user.current_app = clean_name(entry.current_app) if entry.current_app else None
         if entry.apps is not None and keeps_apps(entry_date):
             usage.apps = clean(entry.apps)
 

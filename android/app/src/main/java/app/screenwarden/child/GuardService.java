@@ -41,6 +41,7 @@ public class GuardService extends Service {
     private static final int UPDATE_ID = 3;
     private static final long TICK_MS = 1000;
     private static final long SYNC_MS = 30_000;
+    private static final long FIRST_APP_MS = 10_000;
     private static final long SAVE_SECONDS = 10;
     // A longer gap means the phone slept or the app was stopped, not that it was used
     private static final long MAX_GAP_MS = 5000;
@@ -64,6 +65,7 @@ public class GuardService extends Service {
     private long usedMs;
     private Apps apps;
     private String currentApp;
+    private boolean toldApp;
     private long savedSeconds;
     private long lastTick;
     private long lastSync;
@@ -182,9 +184,10 @@ public class GuardService extends Service {
 
         Policy policy = store.policy();
         long extra = store.extra(day);
-        if (inUse && gap <= MAX_GAP_MS && policy.state(usedMs / 1000, extra) != Policy.State.LOCKED) {
-            usedMs += gap;
-            countApp(gap);
+        if (inUse && policy.state(usedMs / 1000, extra) != Policy.State.LOCKED) {
+            long counted = gap <= MAX_GAP_MS ? gap : 0;
+            usedMs += counted;
+            countApp(counted);
         } else {
             currentApp = null;
         }
@@ -201,7 +204,9 @@ public class GuardService extends Service {
         else overlay.hide();
 
         updateStatus(policy, used, extra);
-        if (interactive && !syncing && store.token() != null && (lastSync == 0 || now - lastSync >= SYNC_MS)) {
+        // The first sync after the screen comes on usually still sees the keyguard
+        long wait = currentApp != null && !toldApp ? FIRST_APP_MS : SYNC_MS;
+        if (interactive && !syncing && store.token() != null && (lastSync == 0 || now - lastSync >= wait)) {
             sync(now);
         }
         if (interactive && !checkingUpdate && Updater.due()) checkUpdate();
@@ -312,6 +317,7 @@ public class GuardService extends Service {
         }
         JSONArray sentApps = report;
         String app = currentApp;
+        toldApp = app != null;
         network.execute(() -> {
             JSONObject reply = null;
             boolean revoked = false;
