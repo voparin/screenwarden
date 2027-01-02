@@ -13,6 +13,8 @@ router = APIRouter()
 
 
 MAX_APPS = 100
+# From the laptop's updater.py: the version is the one asked for, and it does not work
+INSTALLED_IS_BROKEN = "the installed version does not work"
 MAX_APP_NAME = 100
 
 
@@ -100,7 +102,8 @@ def sync(
     if device.update_id:
         have = releases.parse(device.version)
         reached = have and have >= releases.parse(device.update_version)
-        failed = not reached and body.update_failed and body.update_failed.id == device.update_id
+        failed = body.update_failed and body.update_failed.id == device.update_id and (
+            not reached or body.update_failed.error == INSTALLED_IS_BROKEN)
         if failed:
             device.update_error = body.update_failed.error[:300]
         if failed or reached:

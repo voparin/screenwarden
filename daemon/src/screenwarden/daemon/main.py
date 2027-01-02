@@ -122,7 +122,6 @@ def run():
     revoked = False
     synced = True
     cleaned_on: date | None = None
-    started_at = time.monotonic()
 
     def handle_signal(signum, frame):
         nonlocal running
@@ -233,12 +232,12 @@ def run():
                 except Exception:
                     logger.exception("Could not update")
 
-            # Not right after the start: the clock may still be wrong until there is a network
-            clock_is_right = (cloud and (synced or revoked)) or time.monotonic() - started_at > 3600
-            if cleaned_on != today and clock_is_right:
+            # By the server's clock, as a wrong one here would delete days not sent yet
+            clean_day = today if not cloud else result.now.date() if result.now else None
+            if clean_day and cleaned_on != clean_day:
                 try:
-                    db.forget_old_apps(today)
-                    cleaned_on = today
+                    db.forget_old_apps(clean_day)
+                    cleaned_on = clean_day
                 except Exception:
                     logger.exception("Could not delete old app lists")
 

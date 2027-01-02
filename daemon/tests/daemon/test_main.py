@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import date, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -336,20 +336,24 @@ def test_unreadable_apps_hold_nothing_up():
     assert daemon_main._apps(db, "jakob", None, "p") == [] and daemon_main._unsynced_day(db, None, "p") is None
 
 
-@pytest.mark.parametrize("online, end, cleaned", [(True, 30, True), (False, 30, False), (False, 3700, True)])
-def test_old_apps_go_only_once_the_clock_can_be_trusted(tmp_path, online, end, cleaned):
+@pytest.mark.parametrize("cloud, now, cleaned", [
+    (True, datetime(2027, 1, 2, 12), date(2027, 1, 2)),
+    (True, None, None),
+    (False, None, date.today()),
+])
+def test_old_apps_go_by_the_servers_clock(tmp_path, cloud, now, cleaned):
     config_path = tmp_path / "config.yaml"
-    config_path.write_text("cloud: {device_token: token}\nusers: {}\n")
+    config_path.write_text(("cloud: {device_token: token}\n" if cloud else "") + "users: {}\n")
     with (
         patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
         patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
         patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
         patch.object(daemon_main.uvicorn, "run"),
         patch.object(daemon_main.signal, "signal"),
-        FakeTime(end=end).patch(),
-        patch.object(daemon_main.CloudSync, "sync", return_value=SyncResult(ok=online)),
+        FakeTime(end=90).patch(),
+        patch.object(daemon_main.CloudSync, "sync", return_value=SyncResult(now=now)),
         patch.object(daemon_main.Database, "forget_old_apps") as forget,
         pytest.raises(StopLoop),
     ):
         daemon_main.run()
-    assert forget.call_count == cleaned
+    assert [call.args[0] for call in forget.call_args_list] == ([cleaned] if cleaned else [])

@@ -110,3 +110,9 @@ def test_sync_tells_a_disconnected_computer_from_a_server_error(code, revoked):
                side_effect=HTTPError(None, code, "", {}, None)):
         result = CloudSync(API_URL, TOKEN).sync(users={"jakob": 0}, today=date(2026, 8, 29))
     assert (result.ok, result.revoked) == (False, revoked)
+
+
+def test_server_time():
+    from screenwarden.daemon.cloud_sync import _server_time
+    assert _server_time({"Date": "Sat, 02 Jan 2027 12:00:00 GMT"}).timestamp() == 1798891200
+    assert _server_time({}) is None and _server_time({"Date": "x"}) is None and _server_time(None) is None

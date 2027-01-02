@@ -3,6 +3,7 @@ import logging
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
+from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
 
 logger = logging.getLogger(__name__)
@@ -15,8 +16,17 @@ class SyncResult:
     ok: bool = False
     # The parent disconnected this computer
     revoked: bool = False
+    # By the server's clock; this computer's may be wrong
+    now: datetime | None = None
     # The update the parent asked for: its id and version
     update: dict | None = None
+
+
+def _server_time(headers) -> datetime | None:
+    try:
+        return parsedate_to_datetime(headers["Date"]).astimezone()
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 class CloudSync:
@@ -65,10 +75,11 @@ class CloudSync:
                     config=body.get("config", {}),
                     update=body.get("update"),
                     ok=True,
+                    now=_server_time(resp.headers),
                 )
         except HTTPError as e:
             logger.warning("Cloud sync refused: HTTP %d", e.code)
-            return SyncResult(revoked=e.code == 401)
+            return SyncResult(revoked=e.code == 401, now=_server_time(e.headers))
         except (URLError, OSError, TimeoutError) as e:
             logger.warning("Cloud sync failed (network): %s", e)
             return SyncResult()

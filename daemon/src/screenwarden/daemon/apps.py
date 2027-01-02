@@ -122,7 +122,7 @@ def _menu() -> dict[str, Entry]:
     return _menu_entries
 
 
-def _name_in_menu(app: str, menu: dict[str, Entry]) -> str | None:
+def _name_in_menu(app: str, menu: dict[str, Entry], snap: str) -> str | None:
     entry = menu.get(app)
     if entry and not entry.hidden:
         return entry.name
@@ -132,8 +132,7 @@ def _name_in_menu(app: str, menu: dict[str, Entry]) -> str | None:
         for _, other in visible:
             if other.program == entry.program:
                 return other.name
-    snap, underscore, _ = app.partition("_")
-    if underscore:
+    if snap:
         # The entry of a snap need not be named after the command that runs
         for other_id, other in visible:
             if other.snap == snap or other_id.startswith(f"{snap}_"):
@@ -175,7 +174,8 @@ def running_apps(username: str) -> Running:
         entry = menu.get(identifier)
         if entry and entry.autostarted and (entry.hidden or "@autostart" in group.name):
             continue  # part of the desktop, and not what the child opened
-        name = _name_in_menu(identifier, menu)
+        snap = group.name.split(".")[1] if group.name.startswith("snap.") else ""
+        name = _name_in_menu(identifier, menu, snap)
         if name:
             running.known.add(name)
         # Also what the menu hides: the child could give a game such a name

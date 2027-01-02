@@ -75,8 +75,10 @@ def test_running_apps(tmp_path, monkeypatch):
     (tmp_path / "autostart/org.chat.desktop").write_text("[Desktop Entry]\nName=Chat\n")
     group("app-gnome-org.chat-88.scope")  # opened by hand
     group("app-mygame@autostart.service")  # the child made it start at login
+    group("app-gnome-firefox_game-9.scope")
+    group("app-gnome-_game-9.scope")
     known = {"Chat", "Firefox", "The Game", "Fájlok", "Steam", "Google Chrome"}
-    assert apps.running_apps(me.pw_name) == apps.Running(known, {"x" * 100, "bad\ufffdname", "mygame", "Helper"})
+    assert apps.running_apps(me.pw_name) == apps.Running(known, {"x" * 100, "bad\ufffdname", "mygame", "Helper", "firefox_game", "_game"})
 
     # Made up ones do not push out the real ones, and the parent can see that something is wrong
     for i in range(30):
