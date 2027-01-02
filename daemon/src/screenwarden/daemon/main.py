@@ -141,10 +141,6 @@ def run():
             now = datetime.now()
             today = date.today()
 
-            if cleaned_on != today:
-                db.forget_old_apps(today)
-                cleaned_on = today
-
             for username, tracker in trackers.items():
                 detector = detectors[username]
                 enforcer = enforcers[username]
@@ -162,6 +158,13 @@ def run():
                         logger.exception("Could not record the apps of %s", username)
 
             enforce_locks()
+
+            if cleaned_on != today:
+                try:
+                    db.forget_old_apps(today)
+                    cleaned_on = today
+                except Exception:
+                    logger.exception("Could not delete old app lists")
 
             # Cloud sync — runs after local enforcement, never disrupts it
             if cloud:

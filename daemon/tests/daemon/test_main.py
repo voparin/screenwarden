@@ -271,6 +271,7 @@ def test_apps_go_to_the_cloud_and_never_stop_the_limit(tmp_path, tray_dir, broke
         patch.object(daemon_main, "_admin_gid", return_value=-1),
         patch.object(daemon_main, "running_apps",
                      side_effect=RuntimeError if broken else None, return_value=Running({"Firefox"})),
+        patch.object(daemon_main.Database, "forget_old_apps", side_effect=OSError if broken else None),
         FakeTime(end=60).patch(),
         patch.object(daemon_main.SessionDetector, "is_active", return_value=True),
         patch.object(daemon_main.Enforcer, "send_desktop_notification"),

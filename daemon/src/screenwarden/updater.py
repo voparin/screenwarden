@@ -18,6 +18,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 VENV = Path("/opt/screenwarden")
@@ -34,6 +35,8 @@ SERVER_ANSWERS = 30
 REQUEST_SECONDS = 3600
 # How often the new version may crash and be started again by systemd
 CRASHES = 3
+# Certain to be refused. Every computer has another, because the server limits requests by token.
+NO_TOKEN = f"none-{uuid.uuid4().hex}"
 
 
 class UpdateError(Exception):
@@ -140,7 +143,7 @@ def start():
         print(f"screenwarden install: {e}", flush=True)
 
 
-def refuses(server: str, token: str = "none") -> bool:
+def refuses(server: str, token: str = NO_TOKEN) -> bool:
     """True if syncing works there: the database had to be asked to refuse this token."""
     request = urllib.request.Request(
         f"{server.rstrip('/')}/sync", data=b'{"users": []}', method="POST",

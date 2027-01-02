@@ -21,7 +21,7 @@ DESKTOP_FILES = [Path(p) for p in (
     "/var/lib/snapd/desktop/applications",
     "/var/lib/flatpak/exports/share/applications",
 )]
-# What is only in here starts with every desktop, like our own tray icon
+# What is in here starts with every desktop, like our own tray icon, so it tells nothing
 AUTOSTART_FILES = Path("/etc/xdg/autostart")
 # The child can create any number of groups, and name them anything
 MAX_GROUPS = 5000
@@ -113,9 +113,9 @@ def _menu() -> dict[str, Entry]:
         entries = {}
         for directory, _ in state:
             for path in directory.glob("*.desktop"):
-                if path.stem not in entries and (entry := _read_entry(path)):
-                    if directory == AUTOSTART_FILES:
-                        entry.hidden, entry.program = True, ""
+                if directory == AUTOSTART_FILES:
+                    entries[path.stem] = Entry(path.stem, hidden=True, program="", snap="")
+                elif path.stem not in entries and (entry := _read_entry(path)):
                     entries[path.stem] = entry
         _menu_state, _menu_entries = state, entries
     return _menu_entries

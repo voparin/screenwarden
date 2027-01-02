@@ -40,7 +40,7 @@ class FakeCloud(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         status, reply = 200, {"commands": [], "config": {}}
-        if self.headers["X-Device-Token"] == "none":
+        if self.headers["X-Device-Token"].startswith("none-"):
             status = 401
         elif self.path == "/devices/register":
             if body["pairing_code"] == "SW-GOOD11":
