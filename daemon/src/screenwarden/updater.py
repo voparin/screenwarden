@@ -39,6 +39,9 @@ CRASHES = 3
 NO_TOKEN = f"none-{uuid.uuid4().hex}"
 
 
+INSTALLED_IS_BROKEN = "the installed version does not work"
+
+
 class UpdateError(Exception):
     """Its text is shown to the parent, translated in app.js."""
 
@@ -223,7 +226,7 @@ def run(request: dict):
             except UpdateError as e:
                 print(f"Check failed: {e!r}", flush=True)
                 # There is nothing to go back to
-                raise UpdateError("the installed version does not work")
+                raise UpdateError(INSTALLED_IS_BROKEN)
             return
         try:
             for leftover in ("new", "old"):

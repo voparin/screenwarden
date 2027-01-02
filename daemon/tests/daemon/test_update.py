@@ -454,3 +454,11 @@ def test_check_wants_two_rounds_of_one_process_and_the_server(monkeypatch):
     assert run(*good, server="x", online_from=18000) == no_start and clock[0] < 200
     crashing = [(40 * n + r, "0.6.0", n, None) for n in range(1, 500) for r in (0, 30)]
     assert run(*crashing, server="x", online_from=18000) == no_start and clock[0] < 400
+
+
+def test_the_warning_ends_once_the_version_works():
+    updates = Updates("http://s")
+    for error, left in ((updater.INSTALLED_IS_BROKEN, None), ("no network", "no network")):
+        updater.write(updater.RESULT_FILE, {"id": "a", "error": error})
+        updates.works()
+        assert updater.read(updater.RESULT_FILE) == {"id": "a", "error": left}

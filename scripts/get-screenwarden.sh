@@ -189,8 +189,6 @@ main() {
   [[ -z "$code" ]] || options+=("$code")
   [[ -z "$CHILD" ]] || options+=(--child "$CHILD")
   "$VENV/bin/screenwarden" install ${options[@]+"${options[@]}"} </dev/null
-  # It works, so what the last update reported is over
-  rm -f /var/lib/screenwarden/update-result.json
 }
 
 # Runs only once the whole script has been read from the pipe

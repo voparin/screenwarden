@@ -97,6 +97,12 @@ class Updates:
         last = updater.read(updater.RESULT_FILE)
         return {"id": last["id"], "error": last["error"]} if last.get("error") else None
 
+    def works(self):
+        """Called once this version has proven itself for a while, so the warning about it is over."""
+        if (self.failed() or {}).get("error") == updater.INSTALLED_IS_BROKEN:
+            last = updater.read(updater.RESULT_FILE)
+            updater.write(updater.RESULT_FILE, {**last, "error": None})
+
     def handle(self, wanted: dict | None):
         """Each request is tried once. The cloud repeats it until it hears how it went."""
         if not wanted or updater.read(updater.RESULT_FILE).get("id") == wanted["id"]:

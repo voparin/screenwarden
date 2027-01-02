@@ -34,6 +34,8 @@ CLOUD_LIMITS_PATH = "/var/lib/screenwarden/cloud-limits.json"
 TICK_SECONDS = 30
 # How soon the screen locks again after the child unlocks it with their password
 RELOCK_SECONDS = 3
+# After running and syncing this long, this version works
+PROVEN_SECONDS = 600
 
 
 def run():
@@ -122,6 +124,7 @@ def run():
     revoked = False
     synced = True
     cleaned_on: date | None = None
+    started_at = time.monotonic()
 
     def handle_signal(signum, frame):
         nonlocal running
@@ -168,13 +171,14 @@ def run():
                 # that an old day the server does not want cannot hold up extra time.
                 day = (synced and _unsynced_day(db, today, pairing)) or today
                 synced = False
+                apps = {u: _apps(db, u, day, pairing) for u in trackers}
                 try:
                     result = cloud.sync(
                         users={u: db.get_usage_today(u, day) for u in trackers},
                         today=day,
                         version=updates.proven_version(),
                         update_failed=updates.failed(),
-                        apps={u: _apps(db, u, day, pairing) for u in trackers},
+                        apps=apps,
                     )
                     if result.ok:
                         cloud_ok_at = time.time()
@@ -223,7 +227,10 @@ def run():
                         saved_cloud_users = dict(cloud_users)
                 if synced:
                     try:
-                        db.mark_synced(day, pairing)
+                        if None not in apps.values():
+                            db.mark_synced(day, pairing)
+                        if time.monotonic() - started_at > PROVEN_SECONDS:
+                            updates.works()
                     except Exception:
                         logger.exception("Could not note what was sent")
                 refresh_states()
@@ -264,13 +271,13 @@ def run():
     logger.info("screenwarden daemon stopped")
 
 
-def _apps(db: Database, username: str, day: date, pairing: str) -> list[dict]:
-    """Empty if they cannot be read: extra time and limits must still arrive."""
+def _apps(db: Database, username: str, day: date, pairing: str) -> list[dict] | None:
+    """None if they cannot be read: extra time and limits must still arrive."""
     try:
         return db.get_apps(username, day, pairing)
     except Exception:
         logger.exception("Could not read the apps of %s", username)
-        return []
+        return None
 
 
 def _unsynced_day(db: Database, today: date, pairing: str) -> date | None:
@@ -379,7 +386,7 @@ def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date
         }
         try:
             # Nobody is watched in secret
-            own = {**status, "apps": _apps(db, username, today, pairing)[:5]} if pairing else status
+            own = {**status, "apps": (_apps(db, username, today, pairing) or [])[:5]} if pairing else status
             _write_json(for_child / f"{username}.json", own, _private_gid(username))
             _write_json(for_admins / f"{username}.json", {**status, "parent_page": parent_page}, _admin_gid())
         except (OSError, KeyError) as e:

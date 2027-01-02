@@ -333,7 +333,7 @@ def test_days_spent_offline_are_sent_later(tmp_path):
 def test_unreadable_apps_hold_nothing_up():
     db = MagicMock()
     db.get_apps.side_effect = db.unsynced_day_before.side_effect = OSError
-    assert daemon_main._apps(db, "jakob", None, "p") == [] and daemon_main._unsynced_day(db, None, "p") is None
+    assert daemon_main._apps(db, "jakob", None, "p") is None and daemon_main._unsynced_day(db, None, "p") is None
 
 
 @pytest.mark.parametrize("cloud, now, cleaned", [
@@ -357,3 +357,29 @@ def test_old_apps_go_by_the_servers_clock(tmp_path, cloud, now, cleaned):
     ):
         daemon_main.run()
     assert [call.args[0] for call in forget.call_args_list] == ([cleaned] if cleaned else [])
+
+
+def test_a_day_is_only_done_if_its_apps_were_sent(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "cloud: {device_token: token}\n"
+        "users: {jakob: {daily_limit_minutes: 60, warning_minutes: 0, grace_minutes: 0}}\n"
+    )
+    with (
+        patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
+        patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
+        patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+        patch.object(daemon_main.uvicorn, "run"),
+        patch.object(daemon_main.signal, "signal"),
+        FakeTime(end=700).patch(),
+        patch.object(daemon_main.SessionDetector, "is_active", return_value=False),
+        patch.object(daemon_main.CloudSync, "sync", return_value=SyncResult(ok=True)) as sync,
+        patch.object(daemon_main.Updates, "works") as works,
+        # Read for the cloud and for the tray icon in each round
+        patch.object(daemon_main.Database, "get_apps", side_effect=[OSError, OSError] + [[]] * 100),
+        patch.object(daemon_main.Database, "mark_synced") as done,
+        pytest.raises(StopLoop),
+    ):
+        daemon_main.run()
+    assert done.call_count == sync.call_count - 1
+    assert 0 < works.call_count < 5

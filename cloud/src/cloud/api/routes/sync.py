@@ -98,16 +98,16 @@ def sync(
     if body.client:
         if body.client.version != device.version:
             device.update_error = None
-        # The laptop repeats this one until the installer has run again
-        if device.update_error == INSTALLED_IS_BROKEN and not (
-                body.update_failed and body.update_failed.error == INSTALLED_IS_BROKEN):
+        # The laptop repeats this one until that version has worked for a while
+        if body.update_failed and body.update_failed.error == INSTALLED_IS_BROKEN:
+            device.update_error = INSTALLED_IS_BROKEN
+        elif device.update_error == INSTALLED_IS_BROKEN:
             device.update_error = None
         device.platform, device.version = body.client.platform, body.client.version
     if device.update_id:
         have = releases.parse(device.version)
         reached = have and have >= releases.parse(device.update_version)
-        failed = body.update_failed and body.update_failed.id == device.update_id and (
-            not reached or body.update_failed.error == INSTALLED_IS_BROKEN)
+        failed = body.update_failed and body.update_failed.id == device.update_id and not reached
         if failed:
             device.update_error = body.update_failed.error[:300]
         if failed or reached:
