@@ -467,23 +467,32 @@ def test_the_warning_ends_once_the_version_works():
         assert updater.read(updater.RESULT_FILE) == {"id": "a", "error": left}
 
 
-def test_an_installation_that_fails_is_a_failed_update(venv, monkeypatch):
-    """And a full disk does not stop the way back, which frees it."""
+@pytest.mark.parametrize("old_installs", [True, False])
+def test_an_installation_that_fails_is_a_failed_update(venv, monkeypatch, old_installs):
+    """On the way back there is room again before anything restarts."""
     done = []
 
     def start():
         new = "new" in (venv.path / "bin/screenwarden").read_text()
-        full = (venv.opt / "screenwarden.broken").exists()
-        done.append("new" if new else "full" if full else "renewed")
-        if new or full:
+        done.append("new" if new else "old")
+        assert new or not (venv.opt / "screenwarden.broken").exists()
+        if new or not old_installs:
             raise updater.UpdateError("the new version did not start")
 
     monkeypatch.setattr(updater, "start", start)
     monkeypatch.setattr(updater, "restart", lambda: done.append("restart"))
     updater.main()
-    assert done == ["new", "full", "restart", "renewed"]
+    assert done == ["new", "old"] + ([] if old_installs else ["restart"])
     assert outcome()["error"] == "the new version did not start"
     assert venv.content().endswith("old\n")
+
+
+def test_a_slow_installation_is_left_to_the_check(monkeypatch):
+    def run(command, timeout, **_):
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(updater.subprocess, "run", run)
+    updater.start()
 
 
 def test_start_tells_if_the_installation_failed(monkeypatch):

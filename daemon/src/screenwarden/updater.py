@@ -143,6 +143,9 @@ def start():
     try:
         subprocess.run([VENV / "bin/screenwarden", "install"], cwd="/", stdin=subprocess.DEVNULL, timeout=300,
                        check=True)
+    except subprocess.TimeoutExpired as e:
+        # The icons come last, and a slow desktop says nothing about the service: check() does
+        print(f"screenwarden install: {e}", flush=True)
     except (OSError, subprocess.SubprocessError) as e:
         print(f"screenwarden install: {e}", flush=True)
         raise UpdateError("the new version did not start")
@@ -268,25 +271,19 @@ def run(request: dict):
             phase("keep", optional=True)
 
     if request["phase"] == "go back":
-        # If this fails nothing is deleted, and systemd runs it again
+        # If this fails the old version stays, and systemd runs it again
         replace_with(beside("old"), aside=beside("broken"))
-        renewed = True
+        # Before the restart: on a full disk this makes room for what the daemon has only in memory
+        for leftover in ("new", "broken"):
+            shutil.rmtree(beside(leftover), ignore_errors=True)
         try:
             start()
         except UpdateError:
-            renewed = False
             restart()
         try:
             check(request["from"], server=None)
         except UpdateError:
             raise RuntimeError("the old version is not running yet")
-        for leftover in ("new", "broken"):
-            shutil.rmtree(beside(leftover), ignore_errors=True)
-        if not renewed:
-            try:
-                start()  # there is space now
-            except UpdateError:
-                pass  # it runs, and the next update or installation does this again
         raise UpdateError(request["error"])
 
     try:
