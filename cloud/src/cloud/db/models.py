@@ -123,3 +123,19 @@ class PairingCode(Base):
     initiated_by = Column(Text, nullable=False)
     expires_at = Column(DateTime, nullable=False)
     used_at = Column(DateTime, nullable=True)
+
+
+class NintendoAccount(Base):
+    __tablename__ = "nintendo_accounts"
+    id = Column(String, primary_key=True, default=_uuid)
+    family_id = Column(String, ForeignKey("families.id"), nullable=False, unique=True)
+    # Encrypted with a key that is not in the database: it can control the parental settings
+    token = Column(Text, nullable=False)
+    # {Nintendo's player id: child id}
+    children = Column(JSON, nullable=False)
+    # What Nintendo said last, see nintendo.read_consoles()
+    consoles = Column(JSON(none_as_null=True), nullable=True)
+    read_at = Column(DateTime, nullable=True)
+    # Not to be asked again before this
+    ask_at = Column(DateTime, nullable=True)
+    error = Column(Text, nullable=True)
