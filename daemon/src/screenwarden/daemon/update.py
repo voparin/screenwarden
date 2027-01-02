@@ -3,6 +3,7 @@ import logging
 import re
 import subprocess
 import sys
+import time
 from importlib.metadata import version
 from pathlib import Path
 
@@ -91,5 +92,9 @@ class Updates:
         _systemctl("enable", "--quiet", UNIT)
         if HOLD_FILE.exists():
             return  # the installer started meanwhile; the cloud asks again
-        updater.write(updater.REQUEST_FILE, {"id": update_id, "version": target, "server": self._server})
-        _systemctl("start", "--no-block", UNIT)
+        updater.write(updater.REQUEST_FILE, {"id": update_id, "version": target, "server": self._server, "asked_at": time.time()})
+        try:
+            _systemctl("start", "--no-block", UNIT)
+        except Exception as e:
+            # It may have started all the same, so this is no failure. The next sync starts it again.
+            logger.warning("Starting the update: %r", e)

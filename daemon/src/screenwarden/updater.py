@@ -30,12 +30,18 @@ LOCK_FILE = Path("/run/screenwarden/update.lock")
 START_TIMEOUT_SECONDS = 90
 # How many times the server may answer us, 10 seconds apart, before the new version reached it
 SERVER_ANSWERS = 30
+# A version asked for longer ago may have been withdrawn
+REQUEST_SECONDS = 3600
 # How often the new version may crash and be started again by systemd
 CRASHES = 3
 
 
 class UpdateError(Exception):
     """Its text is shown to the parent, translated in app.js."""
+
+
+class Expired(Exception):
+    """Nothing happened yet, and the cloud should say again what to install."""
 
 
 def beside(suffix: str) -> Path:
@@ -210,6 +216,8 @@ def run(request: dict):
                 discard(beside(leftover))
             while not answers(request["server"]):
                 time.sleep(10)  # switched on again without internet, for example
+            if abs(time.time() - request["asked_at"]) > REQUEST_SECONDS:
+                raise Expired
             prepare(version)
             phase("check")
         except BaseException:
@@ -265,6 +273,10 @@ def handle_request():
         try:
             run(request)
             print("Updated", flush=True)
+        except Expired:
+            print("This was asked for long ago, asking again", flush=True)
+            REQUEST_FILE.unlink()
+            return
         except Exception as e:
             print(f"Update failed: {e!r}", flush=True)
             if not isinstance(e, UpdateError) and request.get("phase", "prepare") != "prepare":

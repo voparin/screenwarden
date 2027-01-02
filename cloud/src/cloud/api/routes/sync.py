@@ -67,6 +67,7 @@ def sync(
 
     # The parent may be asking for an update right now, see update_device
     db.refresh(device, with_for_update=True)
+    newest = releases.latest()  # on every sync, which keeps it fresh for the parent page too
     # Devices leave this out until an update has proven itself
     if body.client:
         if body.client.version != device.version:
@@ -83,7 +84,6 @@ def sync(
     send_update = device.update_id is not None
     if send_update and body.client:
         # Not started yet, maybe asked for days ago: that version may have been withdrawn since
-        newest = releases.latest()
         if newest:
             device.update_version = newest
             if not releases.newer_than(device.version):

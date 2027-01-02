@@ -1,4 +1,5 @@
 import json
+import time
 from http.client import BadStatusLine
 from types import SimpleNamespace
 
@@ -48,7 +49,9 @@ def test_each_request_is_tried_once(systemctl, files):
 
     updates.handle({"id": "a", "version": "0.10.0"})
     assert systemctl[-1] == ("start", "--no-block", "screenwarden-update.service")
-    assert updater.read(updater.REQUEST_FILE) == {"id": "a", "version": "0.10.0", "server": "http://s"}
+    request = updater.read(updater.REQUEST_FILE)
+    assert time.time() - request.pop("asked_at") < 60
+    assert request == {"id": "a", "version": "0.10.0", "server": "http://s"}
     assert str(files / "updater.py") in (files / "update.service").read_text()
     compile((files / "updater.py").read_text(), "updater.py", "exec")
 
@@ -82,6 +85,16 @@ def test_only_newer_releases_are_installed(systemctl, version):
     Updates("http://s").handle({"id": "a", "version": version})
     assert systemctl == []
     assert Updates("http://s").failed() == {"id": "a", "error": "not a newer version"}
+
+
+def test_an_unsure_start_is_not_a_failure(systemctl, monkeypatch):
+    def slow(*args):
+        if args[0] == "start":
+            raise update.subprocess.TimeoutExpired("systemctl", 30)
+
+    monkeypatch.setattr(update, "_systemctl", slow)
+    Updates("http://s").handle({"id": "a", "version": "0.6.0"})
+    assert Updates("http://s").running() and Updates("http://s").failed() is None
 
 
 def test_gives_way_to_an_installer_that_just_started(systemctl, monkeypatch, files):
@@ -150,7 +163,7 @@ def venv(tmp_path, monkeypatch):
     monkeypatch.setattr(updater, "check", check)
     monkeypatch.setattr(updater, "installed", lambda: fake.version)
     monkeypatch.setattr(updater, "answers", lambda server: True)
-    updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0", "server": "http://s"})
+    updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0", "server": "http://s", "asked_at": time.time()})
     return fake
 
 
@@ -188,6 +201,13 @@ def test_waits_for_the_network_before_it_downloads(venv, monkeypatch):
     monkeypatch.setattr(updater.time, "sleep", waits.append)
     updater.main()
     assert outcome()["error"] is None and len(waits) == 2
+
+
+def test_asks_again_what_to_install_after_a_long_time(venv):
+    request = updater.read(updater.REQUEST_FILE)
+    updater.write(updater.REQUEST_FILE, {**request, "asked_at": time.time() - 4000})
+    updater.main()
+    assert outcome() == {} and venv.content().endswith("old\n")
 
 
 def test_a_version_that_does_not_work_is_taken_back(venv):
@@ -229,7 +249,7 @@ def test_finishes_after_a_power_cut_at_any_point(venv, monkeypatch, good):
     while True:
         (venv.path / "bin/screenwarden").write_text(f"#!{venv.path}/bin/python\nold\n")
         updater.RESULT_FILE.unlink(missing_ok=True)
-        updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0", "server": "http://s"})
+        updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0", "server": "http://s", "asked_at": time.time()})
         steps.left = at
         try:
             updater.main()
