@@ -2,7 +2,9 @@
 """End-to-end test of get-screenwarden.sh. For throwaway machines only (CI):
 installs, updates and removes screenwarden system-wide, and adds users.
 
-Usage: test-installer.py <wheel>   (needs pexpect, sudo and systemd)
+Usage: test-installer.py <wheel> <folder with newer wheels>   (needs pexpect, sudo and systemd)
+
+The folder has version 99.0.0, and 99.1.0 whose service does not start.
 """
 import json
 import subprocess
@@ -19,25 +21,37 @@ from pathlib import Path
 import pexpect
 
 WHEEL = str(Path(sys.argv[1]).resolve())
+NEWER = Path(sys.argv[2]).resolve()
 SCRIPT = Path(__file__).with_name("get-screenwarden.sh")
 UNIT = "/etc/systemd/system/screenwarden.service"
 CONFIG = "/etc/screenwarden/config.yaml"
-LEFTOVERS = (f"ls -d /opt/screenwarden /etc/screenwarden /var/lib/screenwarden /run/screenwarden {UNIT} "
+LEFTOVERS = (f"ls -d /opt/screenwarden* /etc/screenwarden /var/lib/screenwarden /run/screenwarden {UNIT} "
+             "/etc/systemd/system/screenwarden-update* /etc/systemd/system/*/screenwarden-update* "
              "/etc/xdg/autostart/screenwarden* /usr/local/bin/screenwarden* 2>/dev/null")
 
 
 class FakeCloud(BaseHTTPRequestHandler):
     synced = []
+    update = None
+    version = None
+    failed = None
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         status, reply = 200, {"commands": [], "config": {}}
-        if self.path == "/devices/register":
+        if self.headers["X-Device-Token"] == "none":
+            status = 401
+        elif self.path == "/devices/register":
             if body["pairing_code"] == "SW-GOOD11":
                 reply = {"device_token": "tok"}
             else:
                 status, reply = 410, {}
         else:
+            if "client" in body:
+                FakeCloud.version = body["client"]["version"]
+            FakeCloud.failed = body.get("update_failed")
+            if FakeCloud.update:
+                reply["update"] = FakeCloud.update
             FakeCloud.synced.append((self.headers["X-Device-Token"], body["users"][0]["username"]))
         self.send_response(status)
         self.end_headers()
@@ -71,6 +85,62 @@ def dashboard_status(password):
         except OSError:
             time.sleep(1)
     raise SystemExit("dashboard did not start:\n" + sh("sudo journalctl -u screenwarden --no-pager", check=False))
+
+
+def wait_for(what, condition, seconds=240):
+    print("waiting for", what, flush=True)
+    deadline = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() > deadline:
+            raise SystemExit(f"never happened: {what}\n" + sh(
+                "sudo journalctl -u screenwarden -u screenwarden-update --no-pager | tail -100", check=False))
+        time.sleep(1)
+
+
+def update_from_the_parent_page():
+    sh(f"printf '[global]\nno-index = true\nfind-links = {NEWER}\n' | sudo tee /etc/pip.conf")
+    finished = lambda: subprocess.run("systemctl is-active -q screenwarden-update", shell=True).returncode != 0
+    config = sh(f"sudo cat {CONFIG}")
+    # The child must not be able to hold up updates
+    assert sh("sudo stat -c '%U %a' /run/screenwarden/update.lock").strip() == "root 600"
+
+    FakeCloud.update = {"id": "u1", "version": "99.0.0"}
+    wait_for("the new version to report", lambda: FakeCloud.version == "99.0.0")
+    wait_for("the end of the update", finished)
+    assert sh("screenwarden --version").strip() == "99.0.0"
+
+    # A copy that a finished update could not delete is not brought back
+    sh("sudo cp -a /opt/screenwarden /opt/screenwarden.old && sudo touch /opt/screenwarden.old/stale")
+    assert subprocess.run(piped().replace(WHEEL, "screenwarden==98.0.0"), shell=True).returncode != 0
+    assert sh("ls -d /opt/screenwarden*").split() == ["/opt/screenwarden"]
+    assert sh("ls /opt/screenwarden/stale 2>/dev/null", check=False) == ""
+
+    # The broken one is replaced by the one before it
+    FakeCloud.update = {"id": "u2", "version": "99.1.0"}
+    installed = lambda: sh("/opt/screenwarden/bin/python -I -c 'from importlib.metadata import version as v; "
+                           "print(v(\"screenwarden\"))'", check=False).strip()
+    wait_for("the broken version", lambda: installed() == "99.1.0")
+    # As if the computer was switched off now and on again later
+    sh("sudo systemctl stop screenwarden-update")
+    assert sh("systemctl is-enabled screenwarden-update").strip() == "enabled"
+    assert sh("ls -d /opt/screenwarden*").split() == ["/opt/screenwarden", "/opt/screenwarden.old"]
+    # The installer meanwhile goes back to the version that worked, even if it cannot install
+    hopeless = piped().replace(WHEEL, "screenwarden==98.0.0")
+    assert subprocess.run(hopeless, shell=True).returncode != 0
+    assert installed() == "99.0.0"
+    wait_for("the broken version again", lambda: installed() == "99.1.0")
+    sh("sudo systemctl stop screenwarden-update")
+    sh("sudo systemctl start --no-block screenwarden-update")
+    wait_for("the report of the failure", lambda: FakeCloud.failed and FakeCloud.failed["id"] == "u2", seconds=420)
+    assert FakeCloud.failed["error"] == "the new version did not start"
+    FakeCloud.update = None
+    wait_for("the end of the update", finished)
+    assert FakeCloud.version == "99.0.0"
+    assert sh("screenwarden --version").strip() == "99.0.0"
+    sh("systemctl is-active screenwarden")
+    assert sh("ls -d /opt/screenwarden*").split() == ["/opt/screenwarden"]
+    assert sh(f"sudo cat {CONFIG}") == config
+    sh("sudo rm /etc/pip.conf")
 
 
 def uninstall():
@@ -114,6 +184,7 @@ def main():
     config = sh(f"sudo cat {CONFIG}")
     assert "Done." in sh(piped())
     assert sh(f"sudo cat {CONFIG}") == config
+    update_from_the_parent_page()
     uninstall()
 
     # An expired code fails loudly, but the limit works; not a code at all changes nothing

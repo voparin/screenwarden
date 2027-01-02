@@ -51,6 +51,14 @@ class Device(Base):
     device_token = Column(Text, nullable=False, unique=True)
     last_seen_at = Column(DateTime, nullable=True)
     registered_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    # What the device says it runs; empty for versions that do not tell
+    platform = Column(Text, nullable=True)
+    version = Column(Text, nullable=True)
+    # The update the parent asked for, until the device runs it or reports an error
+    update_id = Column(Text, nullable=True)
+    update_version = Column(Text, nullable=True)
+    update_requested_at = Column(DateTime, nullable=True)
+    update_error = Column(Text, nullable=True)
     family = relationship("Family", back_populates="devices")
     child_users = relationship("ChildUser", back_populates="device")
 

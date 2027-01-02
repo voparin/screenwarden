@@ -17,6 +17,7 @@ VENV=/opt/screenwarden
 BIN_DIR=/usr/local/bin
 CONFIG=/etc/screenwarden/config.yaml
 UNIT=/etc/systemd/system/screenwarden.service
+HOLD=/run/screenwarden/no-update
 # Other package managers may be busy, such as Ubuntu's automatic updates
 APT_OPTIONS=(-q -o DPkg::Lock::Timeout=120)
 # What pip installs; can point to a local wheel for testing
@@ -34,9 +35,47 @@ remove_system_package() {
     || log "Could not remove it. Remove it by hand: pip uninstall screenwarden"
 }
 
+# An update from the parent page may be under way. What is installed by hand wins.
+stop_update() {
+  local proven=yes
+  # On its own: "disable --now" stops nothing once the unit file is gone
+  systemctl stop screenwarden-update 2>/dev/null || true
+  if grep -qE '"phase": "(check|go back)"' /var/lib/screenwarden/update-request.json 2>/dev/null; then
+    proven=
+  fi
+  rm -rf "$VENV".{new,broken}
+  if [[ -e "$VENV" && -n "$proven" ]]; then
+    rm -rf "$VENV.old"
+  elif [[ -e "$VENV.old" ]]; then
+    # Back to the version that is known to work, in case this installs nothing
+    [[ ! -e "$VENV" ]] || mv "$VENV" "$VENV.broken"
+    mv "$VENV.old" "$VENV"
+    rm -rf "$VENV.broken"
+    systemctl try-restart screenwarden 2>/dev/null || true
+  fi
+  # Last, because it tells whether to go back: this may be interrupted and run again
+  rm -f /var/lib/screenwarden/update-request.json
+  systemctl disable screenwarden-update 2>/dev/null || true
+  rm -f /etc/systemd/system/screenwarden-update.service
+}
+
+# From here on neither the service nor the updater changes what this script does
+keep_updates_away() {
+  mkdir -p /run/screenwarden
+  touch "$HOLD"
+  trap 'rm -f "$HOLD"' EXIT
+  stop_update
+  # Nobody else may even read it: that is enough to lock it
+  ( umask 077; : >>/run/screenwarden/update.lock )
+  exec 9>/run/screenwarden/update.lock
+  until flock -w 2 9; do stop_update; done
+}
+
 uninstall() {
   log "Uninstalling screenwarden..."
+  keep_updates_away
   systemctl disable --now screenwarden 2>/dev/null || true
+  stop_update  # in case the service was just starting one
   pkill -f "^/usr/bin/python3 -I $VENV/lib/.*/tray/__main__\.py" || true
   remove_system_package
 
@@ -141,6 +180,7 @@ main() {
 
   log "Checking Python..."
   check_python
+  keep_updates_away
   install_package
   install_tray_packages
   choose_child

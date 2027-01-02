@@ -13,12 +13,13 @@ from pathlib import Path
 import uvicorn
 
 from screenwarden.api.app import create_app
-from screenwarden.daemon.cloud_sync import CloudSync
+from screenwarden.daemon.cloud_sync import CloudSync, SyncResult
 from screenwarden.daemon.config import Config, UserConfig
 from screenwarden.daemon.db import Database
 from screenwarden.daemon.session import SessionDetector
 from screenwarden.daemon.enforcer import Enforcer
 from screenwarden.daemon.tracker import Tracker, TrackerState
+from screenwarden.daemon.update import VERSION, Updates
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -78,6 +79,7 @@ def run():
     # must not bring the config file's limits back.
     cloud_users: dict[str, UserConfig] = _load_cloud_limits() if cloud else {}
     saved_cloud_users = dict(cloud_users)
+    updates = Updates(config.cloud.api_url)
 
     def rebuild_trackers():
         for username, user_cfg in cloud_users.items():
@@ -146,10 +148,13 @@ def run():
 
             # Cloud sync — runs after local enforcement, never disrupts it
             if cloud:
+                result = SyncResult()
                 try:
                     result = cloud.sync(
                         users={u: db.get_usage_today(u, today) for u in trackers},
                         today=today,
+                        version=updates.proven_version(),
+                        update_failed=updates.failed(),
                     )
                     if result.ok:
                         cloud_ok_at = time.time()
@@ -194,6 +199,10 @@ def run():
                     if _save_cloud_limits(cloud_users):
                         saved_cloud_users = dict(cloud_users)
                 refresh_states()
+                try:
+                    updates.handle(result.update)
+                except Exception:
+                    logger.exception("Could not update")
 
             _write_status(trackers, db, today, cloud_ok_at)
             _write_tray_statuses(trackers, db, today, config.cloud.api_url if cloud else None)
@@ -220,6 +229,8 @@ def run():
 def _write_status(trackers: dict[str, Tracker], db: Database, today: date, cloud_ok_at: float | None):
     """What the installer reads to tell whether everything works. Root only."""
     status = {
+        "version": VERSION,
+        "pid": os.getpid(),
         "updated_at": time.time(),
         "cloud_ok_at": cloud_ok_at,
         "users": {

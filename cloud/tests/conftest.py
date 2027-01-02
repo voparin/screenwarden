@@ -12,6 +12,11 @@ import cloud.db.session as db_session_module
 from cloud.api.app import create_app
 
 
+@pytest.fixture(autouse=True)
+def no_look_ups(monkeypatch):
+    monkeypatch.setattr("cloud.releases._look_up", lambda: None)
+
+
 @pytest.fixture(scope="function")
 def db_engine():
     # Shared in-memory SQLite: one connection shared across all uses so the
