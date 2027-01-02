@@ -32,8 +32,11 @@ def test_sync_sends_correct_payload():
         return make_response({"commands": [], "config": {}})
 
     with patch("screenwarden.daemon.cloud_sync.urllib.request.urlopen", fake_urlopen):
-        cs.sync(users={"jakob": 3600}, today=date(2026, 8, 29))
+        cs.sync(users={"jakob": 3600, "bea": 0}, today=date(2026, 8, 29),
+                apps={"jakob": [{"name": "Firefox", "seconds": 60}], "bea": []})
 
+    assert captured["body"]["users"][0]["apps"] == [{"name": "Firefox", "seconds": 60}]
+    assert "apps" not in captured["body"]["users"].pop()
     assert captured["url"] == f"{API_URL}/sync"
     assert captured["method"] == "POST"
     assert captured["token"] == TOKEN
@@ -107,3 +110,9 @@ def test_sync_tells_a_disconnected_computer_from_a_server_error(code, revoked):
                side_effect=HTTPError(None, code, "", {}, None)):
         result = CloudSync(API_URL, TOKEN).sync(users={"jakob": 0}, today=date(2026, 8, 29))
     assert (result.ok, result.revoked) == (False, revoked)
+
+
+def test_server_time():
+    from screenwarden.daemon.cloud_sync import _server_time
+    assert _server_time({"Date": "Sat, 02 Jan 2027 12:00:00 GMT"}).timestamp() == 1798891200
+    assert _server_time({}) is None and _server_time({"Date": "x"}) is None and _server_time(None) is None

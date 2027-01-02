@@ -1,4 +1,8 @@
+import contextlib
+import fcntl
 import json
+import os
+import threading
 import time
 from http.client import BadStatusLine
 from types import SimpleNamespace
@@ -36,6 +40,14 @@ def systemctl(tmp_path, monkeypatch):
     return commands
 
 
+@contextlib.contextmanager
+def installer():
+    update.HOLD_FILE.touch()
+    with open(updater.LOCK_FILE, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def finish(error=None):
     request = updater.read(updater.REQUEST_FILE)
     updater.write(updater.RESULT_FILE, {"id": request["id"], "error": error})
@@ -43,7 +55,7 @@ def finish(error=None):
 
 
 def test_each_request_is_tried_once(systemctl, files):
-    updates = Updates("http://s")
+    updates = Updates("http://s", "t")
     updates.handle(None)
     assert systemctl == [] and updates.proven_version() == "0.5.0"
 
@@ -51,7 +63,7 @@ def test_each_request_is_tried_once(systemctl, files):
     assert systemctl[-1] == ("start", "--no-block", "screenwarden-update.service")
     request = updater.read(updater.REQUEST_FILE)
     assert time.time() - request.pop("asked_at") < 60
-    assert request == {"id": "a", "version": "0.10.0", "server": "http://s"}
+    assert request == {"id": "a", "version": "0.10.0", "server": "http://s", "token": "t"}
     assert str(files / "updater.py") in (files / "update.service").read_text()
     compile((files / "updater.py").read_text(), "updater.py", "exec")
 
@@ -70,10 +82,14 @@ def test_each_request_is_tried_once(systemctl, files):
     assert updates.proven_version() == "0.5.0"
     updates.handle({"id": "a", "version": "0.10.0"})
     assert systemctl == []
-    (files / "no-update").touch()  # the installer is at work
+    with installer():
+        updates.handle({"id": "b", "version": "0.10.0"})
+        assert systemctl == [] and not updates.running()
+        update.UNIT_FILE.unlink()
     updates.handle({"id": "b", "version": "0.10.0"})
-    assert systemctl == [] and not updates.running()
-    (files / "no-update").unlink()
+    assert systemctl == [], "it may be just before the lock"
+    # It was killed, so its file is still there
+    os.utime(update.HOLD_FILE, (time.time() - 700,) * 2)
     updates.handle({"id": "b", "version": "0.10.0"})
     assert systemctl == started
     finish()
@@ -98,9 +114,31 @@ def test_an_unsure_start_is_not_a_failure(systemctl, monkeypatch):
 
 
 def test_gives_way_to_an_installer_that_just_started(systemctl, monkeypatch, files):
-    monkeypatch.setattr(update, "_systemctl", lambda *args: (files / "no-update").touch())
+    with contextlib.ExitStack() as stack:
+        monkeypatch.setattr(update, "_systemctl",
+                            lambda *args: update.HOLD_FILE.exists() or stack.enter_context(installer()))
+        Updates("http://s").handle({"id": "a", "version": "0.6.0"})
+        assert not Updates("http://s").running() and updater.read(updater.RESULT_FILE) == {}
+
+
+def test_a_request_without_its_unit_is_made_again(systemctl):
     Updates("http://s").handle({"id": "a", "version": "0.6.0"})
-    assert not Updates("http://s").running() and updater.read(updater.RESULT_FILE) == {}
+    update.UNIT_FILE.unlink()
+    Updates("http://s").handle({"id": "b", "version": "0.6.0"})
+    assert updater.read(updater.REQUEST_FILE)["id"] == "b" and update.UNIT_FILE.exists()
+
+
+def test_a_slow_start_holds_nobody_up(systemctl, monkeypatch):
+    go_on = threading.Event()
+    calls = []
+    monkeypatch.setattr(update, "_systemctl", lambda *args: calls.append(args) or go_on.wait(20))
+    updates = Updates("http://s")
+    for _ in range(3):
+        updates.handle_soon({"id": "a", "version": "0.6.0"})
+    assert len(calls) <= 1 and not updates.running()
+    go_on.set()
+    updates._thread.join(20)
+    assert updates.running() and len(calls) == 3
 
 
 def test_every_failed_start_is_reported(systemctl, monkeypatch, tmp_path):
@@ -149,7 +187,7 @@ def venv(tmp_path, monkeypatch):
 
     fake.old_works = True
 
-    def check(version, server):
+    def check(version, server, token=None):
         text = (path / "bin/screenwarden").read_text()
         if version == "0.5.0":
             assert "old" in text and not server
@@ -162,7 +200,7 @@ def venv(tmp_path, monkeypatch):
 
     monkeypatch.setattr(updater, "check", check)
     monkeypatch.setattr(updater, "installed", lambda: fake.version)
-    monkeypatch.setattr(updater, "answers", lambda server: True)
+    monkeypatch.setattr(updater, "refuses", lambda server: True)
     updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0", "server": "http://s", "asked_at": time.time()})
     return fake
 
@@ -179,13 +217,37 @@ def test_the_new_version_takes_the_place_of_the_old(venv):
     updater.main()  # nothing to do
 
 
-def test_what_is_installed_already_is_only_started(venv, monkeypatch):
+@pytest.mark.parametrize("error", [None, "the new version did not start"])
+def test_what_is_installed_already_is_only_started(venv, monkeypatch, error):
     started = []
+
+    def check(version, server, token=None):
+        assert (version, server) == ("0.7.0", "http://s") and started
+        if error:
+            raise updater.UpdateError(error)
+
+    monkeypatch.setattr(updater, "check", check)
     monkeypatch.setattr(updater, "start", lambda: started.append(1))
     venv.version = "0.7.0"
     updater.main()
-    assert outcome() == {"id": "a", "error": None}
-    assert venv.content().endswith("old\n") and started
+    assert outcome() == {"id": "a", "error": error and "the installed version does not work"}
+    assert venv.content().endswith("old\n")
+
+
+def test_only_the_result_is_written_again_while_the_disk_is_full(venv, monkeypatch):
+    real, tries = updater.write, []
+
+    def write(path, data):
+        if path == updater.RESULT_FILE:
+            tries.append(path)
+            if len(tries) < 4:
+                raise OSError(28, "No space left on device")
+        real(path, data)
+
+    monkeypatch.setattr(updater, "write", write)
+    monkeypatch.setattr(updater.time, "sleep", lambda seconds: None)
+    updater.main()
+    assert outcome()["error"] is None and len(tries) == 4
 
 
 def test_an_unreadable_request_is_dropped(venv):
@@ -197,7 +259,7 @@ def test_an_unreadable_request_is_dropped(venv):
 def test_waits_for_the_network_before_it_downloads(venv, monkeypatch):
     online = iter([False, False, True])
     waits = []
-    monkeypatch.setattr(updater, "answers", lambda server: next(online))
+    monkeypatch.setattr(updater, "refuses", lambda server: next(online))
     monkeypatch.setattr(updater.time, "sleep", waits.append)
     updater.main()
     assert outcome()["error"] is None and len(waits) == 2
@@ -318,7 +380,7 @@ def test_only_a_server_that_can_sync_counts(monkeypatch, answer, healthy):
         return SimpleNamespace(close=lambda: None)
 
     monkeypatch.setattr(updater.urllib.request, "urlopen", urlopen)
-    assert updater.answers("http://s/") is healthy
+    assert updater.refuses("http://s/") is healthy
 
 
 def test_the_child_cannot_take_the_lock(venv):
@@ -353,21 +415,21 @@ def test_check_wants_two_rounds_of_one_process_and_the_server(monkeypatch):
         while rounds and clock[0] >= rounds[0][0]:
             updater.STATUS_FILE.write_text(json.dumps(rounds.pop(0)[1]))
 
-    def run(*statuses, server=None, online_from=0, probe_takes=0):
+    def run(*statuses, server=None, online_from=0, probe_takes=0, token=None):
         """What is wrong with (when, version, pid, cloud_ok_at) statuses."""
         updater.STATUS_FILE.unlink(missing_ok=True)
         clock[0] = 0
 
-        def answers(server):
+        def refuses(server, token="none"):
             sleep(probe_takes)
-            return clock[0] >= online_from
+            return clock[0] >= online_from and token in ("none", "old")
 
-        monkeypatch.setattr(updater, "answers", answers)
+        monkeypatch.setattr(updater, "refuses", refuses)
         # The computer's own clock runs backwards here
         rounds[:] = [(at, {"version": v, "pid": pid, "updated_at": 50000 - at, "cloud_ok_at": ok})
                      for at, v, pid, ok in statuses]
         try:
-            updater.check("0.6.0", server)
+            updater.check("0.6.0", server, token)
         except updater.UpdateError as e:
             return str(e)
 
@@ -380,6 +442,8 @@ def test_check_wants_two_rounds_of_one_process_and_the_server(monkeypatch):
     assert run((5, "0.6.0", 2, 9)) == no_start
     assert run(*[(pid * 10, "0.6.0", pid, 9) for pid in range(1, 40)]) == no_start, "it keeps crashing"
     assert run(*alive, server="x") == no_server
+    assert run(*alive, server="x", token="good") == no_server, "it cannot sign in, and the old one could"
+    assert run(*alive, server="x", token="old") is None, "disconnected, so nobody can"
     assert run(*good, (95, "0.6.0", 2, 9), server="x") is None
     # Hours without internet are not its fault
     assert run(*alive[:600], (18030, "0.6.0", 2, 9), server="x", online_from=18000) is None
@@ -390,3 +454,11 @@ def test_check_wants_two_rounds_of_one_process_and_the_server(monkeypatch):
     assert run(*good, server="x", online_from=18000) == no_start and clock[0] < 200
     crashing = [(40 * n + r, "0.6.0", n, None) for n in range(1, 500) for r in (0, 30)]
     assert run(*crashing, server="x", online_from=18000) == no_start and clock[0] < 400
+
+
+def test_the_warning_ends_once_the_version_works():
+    updates = Updates("http://s")
+    for error, left in ((updater.INSTALLED_IS_BROKEN, None), ("no network", "no network")):
+        updater.write(updater.RESULT_FILE, {"id": "a", "error": error})
+        updates.works()
+        assert updater.read(updater.RESULT_FILE) == {"id": "a", "error": left}

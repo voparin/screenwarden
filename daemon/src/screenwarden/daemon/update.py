@@ -1,8 +1,10 @@
 """Starts the update the parent asked for, and tells how it went. See updater.py."""
+import fcntl
 import logging
 import re
 import subprocess
 import sys
+import threading
 import time
 from importlib.metadata import version
 from pathlib import Path
@@ -20,6 +22,8 @@ UNIT_FILE = Path("/etc/systemd/system") / UNIT
 UPDATER_COPY = Path("/var/lib/screenwarden/updater.py")
 # The installer puts this here while it works
 HOLD_FILE = Path("/run/screenwarden/no-update")
+# It stops a running update before it takes the lock
+HOLD_SECONDS = 600
 
 # Apart from the daemon's own unit, so that restarting that does not stop it
 UNIT_TEXT = """\
@@ -44,9 +48,42 @@ def _systemctl(*args: str):
     subprocess.run(["systemctl", *args], check=True, capture_output=True, timeout=30)
 
 
+def installer_at_work() -> bool:
+    """It soon holds the lock too. Without that the file was left behind by one that was killed."""
+    try:
+        age = time.time() - HOLD_FILE.stat().st_mtime
+    except OSError:
+        return False
+    if abs(age) < HOLD_SECONDS:
+        return True
+    try:
+        with open(updater.LOCK_FILE) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 class Updates:
-    def __init__(self, server: str):
+    def __init__(self, server: str, token: str | None = None):
         self._server = server
+        self._token = token
+        self._thread: threading.Thread | None = None
+
+    def handle_soon(self, wanted: dict | None):
+        """In the background: a slow systemd must not hold up the lock screen."""
+        if not wanted or (self._thread and self._thread.is_alive()):
+            return
+        self._thread = threading.Thread(target=self._handle_safely, args=(wanted,), daemon=True)
+        self._thread.start()
+
+    def _handle_safely(self, wanted: dict):
+        try:
+            self.handle(wanted)
+        except Exception:
+            logger.exception("Could not update")
 
     def running(self) -> bool:
         return updater.REQUEST_FILE.exists()
@@ -60,12 +97,21 @@ class Updates:
         last = updater.read(updater.RESULT_FILE)
         return {"id": last["id"], "error": last["error"]} if last.get("error") else None
 
+    def works(self):
+        """Called once this version has proven itself for a while, so the warning about it is over."""
+        if (self.failed() or {}).get("error") == updater.INSTALLED_IS_BROKEN:
+            last = updater.read(updater.RESULT_FILE)
+            updater.write(updater.RESULT_FILE, {**last, "error": None})
+
     def handle(self, wanted: dict | None):
         """Each request is tried once. The cloud repeats it until it hears how it went."""
         if not wanted or updater.read(updater.RESULT_FILE).get("id") == wanted["id"]:
             return
-        if HOLD_FILE.exists():
+        if installer_at_work():
             return
+        if self.running() and not UNIT_FILE.exists():
+            # An installer removed the unit at the same moment. Nothing works on this request.
+            updater.REQUEST_FILE.unlink(missing_ok=True)
         if self.running():
             _systemctl("start", "--no-block", UNIT)  # changes nothing if it is at work
             return
@@ -90,9 +136,10 @@ class Updates:
             request=updater.REQUEST_FILE, python=Path(sys.executable).resolve(), updater=UPDATER_COPY), 0o644)
         _systemctl("daemon-reload")
         _systemctl("enable", "--quiet", UNIT)
-        if HOLD_FILE.exists():
+        if installer_at_work():
             return  # the installer started meanwhile; the cloud asks again
-        updater.write(updater.REQUEST_FILE, {"id": update_id, "version": target, "server": self._server, "asked_at": time.time()})
+        updater.write(updater.REQUEST_FILE, {"id": update_id, "version": target, "server": self._server, "token": self._token,
+                                             "asked_at": time.time()})
         try:
             _systemctl("start", "--no-block", UNIT)
         except Exception as e:

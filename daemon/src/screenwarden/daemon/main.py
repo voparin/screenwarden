@@ -1,4 +1,5 @@
 import grp
+import hashlib
 import json
 import logging
 import os
@@ -13,6 +14,7 @@ from pathlib import Path
 import uvicorn
 
 from screenwarden.api.app import create_app
+from screenwarden.daemon.apps import running_apps
 from screenwarden.daemon.cloud_sync import CloudSync, SyncResult
 from screenwarden.daemon.config import Config, UserConfig
 from screenwarden.daemon.db import Database
@@ -32,12 +34,16 @@ CLOUD_LIMITS_PATH = "/var/lib/screenwarden/cloud-limits.json"
 TICK_SECONDS = 30
 # How soon the screen locks again after the child unlocks it with their password
 RELOCK_SECONDS = 3
+# After running and syncing this long, this version works
+PROVEN_SECONDS = 600
 
 
 def run():
     try:
         Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
         db = Database(DB_PATH)
+        # One child must not see what the other one did
+        os.chmod(DB_PATH, 0o600)
         db.init_schema()
     except Exception:
         logger.exception("Failed to initialize database — failing safe (no time granted)")
@@ -79,7 +85,8 @@ def run():
     # must not bring the config file's limits back.
     cloud_users: dict[str, UserConfig] = _load_cloud_limits() if cloud else {}
     saved_cloud_users = dict(cloud_users)
-    updates = Updates(config.cloud.api_url)
+    updates = Updates(config.cloud.api_url, config.cloud.device_token)
+    pairing = hashlib.sha256((config.cloud.device_token or "").encode()).hexdigest()[:16]
 
     def rebuild_trackers():
         for username, user_cfg in cloud_users.items():
@@ -114,6 +121,11 @@ def run():
 
     running = True
     cloud_ok_at: float | None = None
+    revoked = False
+    synced = True
+    sent_old = False
+    cleaned_on: date | None = None
+    started_at = time.monotonic()
 
     def handle_signal(signum, frame):
         nonlocal running
@@ -143,22 +155,39 @@ def run():
 
                 if tracker.state != prev_state:
                     _handle_state_change(tracker.state, prev_state, enforcer, tracker)
+                # Kept only for the parent page
+                if active and cloud and not revoked:
+                    try:
+                        db.mark_unsynced(today, pairing)
+                        db.add_app_seconds(username, today, running_apps(username), TICK_SECONDS, pairing)
+                    except Exception:
+                        logger.exception("Could not record the apps of %s", username)
 
             enforce_locks()
 
             # Cloud sync — runs after local enforcement, never disrupts it
             if cloud:
                 result = SyncResult()
+                # One day at a time, and after an old one always today. So an old day that
+                # cannot be sent, or not be noted as sent, holds nothing up.
+                day = (synced and not sent_old and _unsynced_day(db, today, pairing)) or today
+                sent_old = day != today
+                synced = False
+                apps = {u: _apps(db, u, day, pairing) for u in trackers}
                 try:
                     result = cloud.sync(
-                        users={u: db.get_usage_today(u, today) for u in trackers},
-                        today=today,
+                        users={u: db.get_usage_today(u, day) for u in trackers},
+                        today=day,
                         version=updates.proven_version(),
                         update_failed=updates.failed(),
+                        apps=apps,
                     )
                     if result.ok:
                         cloud_ok_at = time.time()
+                        revoked = False
+                        synced = True
                     if result.revoked:
+                        revoked = True
                         # Back to the limits set on this computer
                         cloud_users.clear()
                     for cmd in result.commands:
@@ -198,14 +227,32 @@ def run():
                 if cloud_users != saved_cloud_users:
                     if _save_cloud_limits(cloud_users):
                         saved_cloud_users = dict(cloud_users)
+                if synced:
+                    try:
+                        if None not in apps.values():
+                            db.mark_synced(day, pairing)
+                        if time.monotonic() - started_at > PROVEN_SECONDS:
+                            updates.works()
+                    except Exception:
+                        logger.exception("Could not note what was sent")
                 refresh_states()
                 try:
-                    updates.handle(result.update)
+                    updates.handle_soon(result.update)
                 except Exception:
                     logger.exception("Could not update")
 
+            # By the server's clock, as a wrong one here would delete days not sent yet
+            clean_day = today if not cloud else result.now.date() if result.now else None
+            if clean_day and cleaned_on != clean_day:
+                try:
+                    db.forget_old_apps(clean_day)
+                    cleaned_on = clean_day
+                except Exception:
+                    logger.exception("Could not delete old app lists")
+
             _write_status(trackers, db, today, cloud_ok_at)
-            _write_tray_statuses(trackers, db, today, config.cloud.api_url if cloud else None)
+            _write_tray_statuses(trackers, db, today, config.cloud.api_url if cloud else None,
+                                 pairing if cloud and not revoked else None)
 
         except Exception:
             logger.exception("Unhandled error in daemon loop")
@@ -224,6 +271,23 @@ def run():
 
     db.close()
     logger.info("screenwarden daemon stopped")
+
+
+def _apps(db: Database, username: str, day: date, pairing: str) -> list[dict] | None:
+    """None if they cannot be read: extra time and limits must still arrive."""
+    try:
+        return db.get_apps(username, day, pairing)
+    except Exception:
+        logger.exception("Could not read the apps of %s", username)
+        return None
+
+
+def _unsynced_day(db: Database, today: date, pairing: str) -> date | None:
+    try:
+        return db.unsynced_day_before(today, pairing)
+    except Exception:
+        logger.exception("Could not look up what was not sent")
+        return None
 
 
 def _write_status(trackers: dict[str, Tracker], db: Database, today: date, cloud_ok_at: float | None):
@@ -298,7 +362,8 @@ def _private_gid(username: str) -> int:
     return user.pw_gid if grp.getgrgid(user.pw_gid).gr_name == username else 0
 
 
-def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date, parent_page: str | None):
+def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date, parent_page: str | None,
+                         pairing: str | None = None):
     """What the tray icon shows: one file per child for them, one more for admins."""
     for_child = Path(TRAY_DIR)
     for_admins = for_child / "admin"
@@ -322,7 +387,9 @@ def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date
             "until_lock_seconds": max(0, limit + tracker._config.grace_seconds - used),
         }
         try:
-            _write_json(for_child / f"{username}.json", status, _private_gid(username))
+            # Nobody is watched in secret
+            own = {**status, "apps": (_apps(db, username, today, pairing) or [])[:5]} if pairing else status
+            _write_json(for_child / f"{username}.json", own, _private_gid(username))
             _write_json(for_admins / f"{username}.json", {**status, "parent_page": parent_page}, _admin_gid())
         except (OSError, KeyError) as e:
             logger.warning("Could not write the tray status of %s: %s", username, e)

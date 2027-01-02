@@ -54,6 +54,7 @@ def list_devices(
             "last_seen_at": d.last_seen_at,
             "registered_at": d.registered_at,
             "connected": not d.device_token.startswith(REVOKED_PREFIX),
+            "platform": d.platform,
             "version": d.version,
             "update_available": update_available(d),
             "update": {"version": d.update_version, "overdue": update_overdue(d)} if d.update_id else None,

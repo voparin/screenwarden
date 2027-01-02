@@ -1,10 +1,11 @@
 import json
-from datetime import datetime
+from datetime import date, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 import screenwarden.daemon.main as daemon_main
+from screenwarden.daemon.apps import Running
 from screenwarden.daemon.cloud_sync import SyncResult
 from screenwarden.daemon.config import UserConfig
 from screenwarden.daemon.tracker import Tracker, TrackerState
@@ -245,3 +246,160 @@ def test_a_shared_group_never_gets_to_read(monkeypatch, group, gid):
     monkeypatch.setattr(daemon_main.pwd, "getpwnam", lambda name: type("U", (), {"pw_gid": 100}))
     monkeypatch.setattr(daemon_main.grp, "getgrgid", lambda _: type("G", (), {"gr_name": group}))
     assert daemon_main._private_gid("alex") == gid
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_apps_go_to_the_cloud_and_never_stop_the_limit(tmp_path, tray_dir, broken):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "cloud: {device_token: token}\n"
+        "users: {jakob: {daily_limit_minutes: 1, warning_minutes: 0, grace_minutes: 0}}\n"
+    )
+    sent, locks = [], []
+
+    def sync(self, apps, **kwargs):
+        sent.append(apps["jakob"])
+        return SyncResult(ok=not broken, revoked=broken)
+
+    with (
+        patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
+        patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
+        patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+        patch.object(daemon_main.uvicorn, "run"),
+        patch.object(daemon_main.signal, "signal"),
+        patch.object(daemon_main, "_private_gid", return_value=-1),
+        patch.object(daemon_main, "_admin_gid", return_value=-1),
+        patch.object(daemon_main, "running_apps",
+                     side_effect=RuntimeError if broken else None, return_value=Running({"Firefox"})),
+        patch.object(daemon_main.Database, "forget_old_apps", side_effect=OSError if broken else None),
+        FakeTime(end=60).patch(),
+        patch.object(daemon_main.SessionDetector, "is_active", return_value=True),
+        patch.object(daemon_main.Enforcer, "send_desktop_notification"),
+        patch.object(daemon_main.Enforcer, "enforce_lock", lambda self, detector: locks.append(1)),
+        patch.object(daemon_main.CloudSync, "sync", sync),
+        pytest.raises(StopLoop),
+    ):
+        daemon_main.run()
+    assert locks
+    assert (tmp_path / "usage.db").stat().st_mode & 0o777 == 0o600
+    assert sent == ([[], []] if broken else [[{"name": "Firefox", "seconds": s}] for s in (30, 60)])
+    status = json.loads((tmp_path / "status.json").read_text())
+    assert bool(status["cloud_ok_at"]) != broken
+    # Disconnected, nobody sees them, and the child is not told otherwise
+    assert json.loads((tray_dir / "jakob.json").read_text()).get("apps") == (None if broken else sent[-1])
+    assert "apps" not in json.loads((tray_dir / "admin" / "jakob.json").read_text())
+
+
+def test_days_spent_offline_are_sent_later(tmp_path):
+    from datetime import timedelta
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "cloud: {device_token: token}\n"
+        "users: {jakob: {daily_limit_minutes: 60, warning_minutes: 0, grace_minutes: 0}}\n"
+    )
+    today = datetime.now().date()
+    old = [today - timedelta(days=n) for n in (2, 1)]
+    pairing = daemon_main.hashlib.sha256(b"token").hexdigest()[:16]
+    db = daemon_main.Database(str(tmp_path / "usage.db"))
+    db.init_schema()
+    for n, day in enumerate(old):
+        db.add_usage_seconds("jakob", day, 100 + n)
+        db.add_app_seconds("jakob", day, Running({f"App {n}"}), 100 + n, pairing)
+        db.mark_unsynced(day, pairing)
+    db.close()
+    sent = []
+
+    def sync(self, users, today, apps, **kwargs):
+        sent.append((today, users["jakob"], [a["name"] for a in apps["jakob"]]))
+        return SyncResult(ok=len(sent) != 2)  # the second one fails
+
+    with (
+        patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
+        patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
+        patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+        patch.object(daemon_main.uvicorn, "run"),
+        patch.object(daemon_main.signal, "signal"),
+        FakeTime(end=150).patch(),
+        patch.object(daemon_main.SessionDetector, "is_active", return_value=False),
+        patch.object(daemon_main.CloudSync, "sync", sync),
+        pytest.raises(StopLoop),
+    ):
+        daemon_main.run()
+    first, second = (old[0], 100, ["App 0"]), (old[1], 101, ["App 1"])
+    now = (today, 0, [])
+    assert sent == [first, now, now, second, now]
+
+
+def test_unreadable_apps_hold_nothing_up():
+    db = MagicMock()
+    db.get_apps.side_effect = db.unsynced_day_before.side_effect = OSError
+    assert daemon_main._apps(db, "jakob", None, "p") is None and daemon_main._unsynced_day(db, None, "p") is None
+
+
+@pytest.mark.parametrize("cloud, now, cleaned", [
+    (True, datetime(2027, 1, 2, 12), date(2027, 1, 2)),
+    (True, None, None),
+    (False, None, date.today()),
+])
+def test_old_apps_go_by_the_servers_clock(tmp_path, cloud, now, cleaned):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(("cloud: {device_token: token}\n" if cloud else "") + "users: {}\n")
+    with (
+        patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
+        patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
+        patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+        patch.object(daemon_main.uvicorn, "run"),
+        patch.object(daemon_main.signal, "signal"),
+        FakeTime(end=90).patch(),
+        patch.object(daemon_main.CloudSync, "sync", return_value=SyncResult(now=now)),
+        patch.object(daemon_main.Database, "forget_old_apps") as forget,
+        pytest.raises(StopLoop),
+    ):
+        daemon_main.run()
+    assert [call.args[0] for call in forget.call_args_list] == ([cleaned] if cleaned else [])
+
+
+def test_a_day_is_only_done_if_its_apps_were_sent(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "cloud: {device_token: token}\n"
+        "users: {jakob: {daily_limit_minutes: 60, warning_minutes: 0, grace_minutes: 0}}\n"
+    )
+    with (
+        patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
+        patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
+        patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+        patch.object(daemon_main.uvicorn, "run"),
+        patch.object(daemon_main.signal, "signal"),
+        FakeTime(end=700).patch(),
+        patch.object(daemon_main.SessionDetector, "is_active", return_value=False),
+        patch.object(daemon_main.CloudSync, "sync", return_value=SyncResult(ok=True)) as sync,
+        patch.object(daemon_main.Updates, "works") as works,
+        # Read for the cloud and for the tray icon in each round
+        patch.object(daemon_main.Database, "get_apps", side_effect=[OSError, OSError] + [[]] * 100),
+        patch.object(daemon_main.Database, "mark_synced") as done,
+        pytest.raises(StopLoop),
+    ):
+        daemon_main.run()
+    assert done.call_count == sync.call_count - 1
+    assert 0 < works.call_count < 5
+
+
+def test_an_old_day_that_stays_does_not_hold_up_today(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("cloud: {device_token: token}\nusers: {}\n")
+    today, old = date.today(), date(2026, 12, 1)
+    with (
+        patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
+        patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
+        patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+        patch.object(daemon_main.uvicorn, "run"),
+        patch.object(daemon_main.signal, "signal"),
+        FakeTime(end=120).patch(),
+        patch.object(daemon_main.CloudSync, "sync", return_value=SyncResult(ok=True)) as sync,
+        patch.object(daemon_main.Database, "unsynced_day_before", return_value=old),
+        patch.object(daemon_main.Database, "mark_synced", side_effect=OSError),
+        pytest.raises(StopLoop),
+    ):
+        daemon_main.run()
+    assert [call.kwargs["today"] for call in sync.call_args_list] == [old, today, old, today]

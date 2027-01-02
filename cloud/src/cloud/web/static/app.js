@@ -319,6 +319,8 @@ function versionLine(device) {
       ? `A(z) ${update.version} frissítése még nem készült el. Ha a gép ki van kapcsolva, bekapcsolás után frissül.`
       : isOnline(device) ? `Frissítés a(z) ${update.version} verzióra, pár perc.`
         : `A gép bekapcsolása után frissül a(z) ${update.version} verzióra.` }));
+  } else if (device.update_error === "the installed version does not work") {
+    line.append(el("span", { className: "warning", textContent: "A gépre telepített verzió nem működik jól. Futtasd újra a telepítő parancsot a gépen." }));
   } else if (device.update_error) {
     line.append(el("span", { className: "warning", textContent: `Nem sikerült a frissítés, a régi verzió fut tovább. Ok: ${UPDATE_ERRORS[device.update_error] ?? device.update_error}.` }));
   }
@@ -389,13 +391,13 @@ function childBlock(device, user) {
   if (today.current_app) block.append(el("p", { textContent: `Most: ${today.current_app}` }));
   const top = (today.apps ?? []).filter((app) => app.seconds >= 60).slice(0, 3);
   if (top.length) {
-    block.append(el("p", { className: "muted", textContent: `Legtöbbet ma: ${top.map((app) => `${app.name} (${duration(app.seconds)})`).join(", ")}.` }));
+    block.append(el("p", { className: "muted", textContent: `${device.platform === "linux" ? "Ma futott" : "Legtöbbet ma"}: ${top.map((app) => `${app.name} (${duration(app.seconds)})`).join(", ")}.` }));
   }
 
   block.append(el("div", { className: "actions" },
     button("Extra idő", () => openGrant(user, who), "", who),
     button("Limit", () => openLimit(user, who), "", who),
-    today.has_apps ? button("Alkalmazások", () => openApps(user, who), "", who) : null,
+    today.has_apps ? button("Alkalmazások", () => openApps(device, user, who), "", who) : null,
     history,
     assign));
   return block;
@@ -509,8 +511,9 @@ async function openHistory(user, who) {
 
 const dayName = (day) => day.toLocaleDateString("hu-HU", { month: "short", day: "numeric", weekday: "short" });
 
-async function openApps(user, who) {
+async function openApps(device, user, who) {
   target = user;
+  $("#apps-running").hidden = device.platform !== "linux";
   const dialog = openDialog("#apps-dialog", who);
   const select = $("#apps-day");
   const body = $("#apps-body");

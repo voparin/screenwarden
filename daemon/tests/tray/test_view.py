@@ -54,3 +54,8 @@ def test_reads_what_the_user_may_see(tmp_path):
 
 def test_duration():
     assert [duration(s) for s in (0, 1, 3600)] == ["0 perc", "1 perc", "1 óra 0 perc"]
+
+
+def test_child_sees_what_the_parent_sees():
+    view = build_view({"alex": status(apps=[{"name": "Firefox", "seconds": 90}])}, "alex", now=1010)
+    assert view.lines[2:] == ["Ma futott (a szülőd is látja):", "    Firefox: 2 perc"]

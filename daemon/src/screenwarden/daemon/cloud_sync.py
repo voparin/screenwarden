@@ -3,6 +3,7 @@ import logging
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
+from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
 
 logger = logging.getLogger(__name__)
@@ -15,8 +16,17 @@ class SyncResult:
     ok: bool = False
     # The parent disconnected this computer
     revoked: bool = False
+    # By the server's clock; this computer's may be wrong
+    now: datetime | None = None
     # The update the parent asked for: its id and version
     update: dict | None = None
+
+
+def _server_time(headers) -> datetime | None:
+    try:
+        return parsedate_to_datetime(headers["Date"]).astimezone()
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 class CloudSync:
@@ -25,7 +35,7 @@ class CloudSync:
         self._device_token = device_token
 
     def sync(self, users: dict[str, int], today: date, version: str | None = None,
-             update_failed: dict | None = None) -> SyncResult:
+             update_failed: dict | None = None, apps: dict[str, list] | None = None) -> SyncResult:
         payload = {
             "users": [
                 {
@@ -37,6 +47,10 @@ class CloudSync:
                 for username, total_seconds in users.items()
             ]
         }
+        for user in payload["users"]:
+            # Without any, this may be a desktop that does not tell
+            if apps and apps.get(user["username"]):
+                user["apps"] = apps[user["username"]]
         if version:
             payload["client"] = {"platform": "linux", "version": version}
         if update_failed:
@@ -61,10 +75,11 @@ class CloudSync:
                     config=body.get("config", {}),
                     update=body.get("update"),
                     ok=True,
+                    now=_server_time(resp.headers),
                 )
         except HTTPError as e:
             logger.warning("Cloud sync refused: HTTP %d", e.code)
-            return SyncResult(revoked=e.code == 401)
+            return SyncResult(revoked=e.code == 401, now=_server_time(e.headers))
         except (URLError, OSError, TimeoutError) as e:
             logger.warning("Cloud sync failed (network): %s", e)
             return SyncResult()

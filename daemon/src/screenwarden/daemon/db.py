@@ -3,6 +3,10 @@ import threading
 from datetime import date, datetime, timedelta
 from typing import Optional
 
+from screenwarden.daemon.apps import INCOMPLETE, Running
+
+MAX_OWN_NAMES = 50
+
 
 class Database:
     def __init__(self, path: str):
@@ -33,6 +37,22 @@ class Database:
                 extra_seconds INTEGER NOT NULL,
                 reason TEXT,
                 processed INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS app_usage (
+                user TEXT NOT NULL,
+                date DATE NOT NULL,
+                name TEXT NOT NULL,
+                seconds INTEGER NOT NULL,
+                -- Whether the child chose the name, see apps.py
+                own INTEGER NOT NULL,
+                -- Whoever pairs the computer next must not get to see these
+                pairing TEXT NOT NULL,
+                PRIMARY KEY (user, date, name, pairing)
+            );
+            CREATE TABLE IF NOT EXISTS unsynced_days (
+                date DATE NOT NULL,
+                pairing TEXT NOT NULL,
+                PRIMARY KEY (date, pairing)
             );
         """)
         with self._lock:
@@ -78,6 +98,58 @@ class Database:
                 (user, day.isoformat()),
             ).fetchone()
         return row["total_seconds"] if row else 0
+
+    def add_app_seconds(self, user: str, day: date, apps: Running, seconds: int, pairing: str):
+        key = (user, day.isoformat(), pairing)
+        with self._lock:
+            before = {r["name"] for r in self._conn.execute(
+                "SELECT name FROM app_usage WHERE user = ? AND date = ? AND pairing = ? AND own", key)}
+            # The child can think of any number of names, but not fill the list or the disk with them
+            new = sorted(apps.own - before)
+            kept = new[:max(0, MAX_OWN_NAMES - len(before))]
+            own = (apps.own & before) | set(kept)
+            known = apps.known | ({INCOMPLETE} if len(kept) < len(new) else set())
+            self._conn.executemany(
+                """INSERT INTO app_usage (user, date, pairing, name, seconds, own) VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(user, date, name, pairing) DO UPDATE SET seconds = seconds + excluded.seconds""",
+                [(*key, name, seconds, name not in known) for name in known | own],
+            )
+            self._conn.commit()
+
+    def mark_unsynced(self, day: date, pairing: str):
+        with self._lock:
+            self._conn.execute("INSERT OR IGNORE INTO unsynced_days VALUES (?, ?)", (day.isoformat(), pairing))
+            self._conn.commit()
+
+    def mark_synced(self, day: date, pairing: str):
+        with self._lock:
+            self._conn.execute("DELETE FROM unsynced_days WHERE date = ? AND pairing = ?", (day.isoformat(), pairing))
+            self._conn.commit()
+
+    def unsynced_day_before(self, today: date, pairing: str) -> date | None:
+        """The oldest day whose final numbers have not reached the server."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT MIN(date) AS day FROM unsynced_days WHERE date < ? AND pairing = ?",
+                (today.isoformat(), pairing)).fetchone()
+        return date.fromisoformat(row["day"]) if row["day"] else None
+
+    def forget_old_apps(self, today: date):
+        """After 30 days, as on the server."""
+        with self._lock:
+            for table in ("app_usage", "unsynced_days"):
+                self._conn.execute(f"DELETE FROM {table} WHERE date < ?", ((today - timedelta(days=30)).isoformat(),))
+            self._conn.commit()
+
+    def get_apps(self, user: str, day: date, pairing: str) -> list[dict]:
+        """The longest running first."""
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT name, seconds FROM app_usage WHERE user = ? AND date = ? AND pairing = ?
+                   ORDER BY seconds DESC, name LIMIT 100""",
+                (user, day.isoformat(), pairing),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def add_time_grant(
         self,

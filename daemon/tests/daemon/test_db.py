@@ -1,5 +1,6 @@
 import pytest
 from datetime import date, datetime
+from screenwarden.daemon.apps import INCOMPLETE, Running
 from screenwarden.daemon.db import Database
 
 
@@ -15,7 +16,7 @@ def test_init_schema_creates_tables(db):
     tables = {r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table'"
     ).fetchall()}
-    assert tables == {"sessions", "daily_usage", "time_grants"}
+    assert tables == {"sessions", "daily_usage", "time_grants", "app_usage", "unsynced_days"}
 
 
 def test_record_session_start(db):
@@ -76,3 +77,40 @@ def test_get_usage_last_30_days(db):
     assert len(rows) == 2
     assert rows[0]["date"] == "2026-08-27"
     assert rows[0]["total_seconds"] == 3600
+
+
+def test_apps_are_added_up_and_forgotten(db):
+    day = date(2027, 1, 2)
+    db.add_app_seconds("alex", day, Running({"Firefox"}, {"Paint"}), 30, "p")
+    db.add_app_seconds("alex", day, Running({"Firefox"}), 30, "p")
+    db.add_app_seconds("bea", day, Running({"Chess"}), 30, "p")
+    assert db.get_apps("alex", day, "p") == [{"name": "Firefox", "seconds": 60}, {"name": "Paint", "seconds": 30}]
+    assert db.get_apps("alex", day, "another family") == []
+    db.forget_old_apps(date(2027, 2, 1))
+    assert len(db.get_apps("alex", day, "p")) == 2
+    db.forget_old_apps(date(2027, 2, 2))
+    assert db.get_apps("alex", day, "p") == []
+
+
+def test_made_up_names_do_not_fill_the_list(db):
+    day = date(2027, 1, 2)
+    db.add_app_seconds("alex", day, Running({f"Menu {i}" for i in range(20)}), 30, "p")
+    for n in range(2):
+        db.add_app_seconds("alex", day, Running(own={f"{n}-{i}" for i in range(20)}), 30, "p")
+    assert len(db.get_apps("alex", day, "p")) == 60, "apps in the menu do not use up the places"
+    for n in range(100):
+        db.add_app_seconds("alex", day, Running(own={f"A{n}-{i}" for i in range(20)}), 30, "p")
+    db.add_app_seconds("alex", day, Running({"Firefox"}), 30, "p")
+    names = [app["name"] for app in db.get_apps("alex", day, "p")]
+    assert len(names) == 72 and "Firefox" in names and INCOMPLETE in names
+
+
+def test_unsynced_days(db):
+    today = date(2027, 1, 3)
+    for day in (today, date(2027, 1, 2), date(2027, 1, 1), date(2027, 1, 1)):
+        db.mark_unsynced(day, "p")
+    assert db.unsynced_day_before(today, "p") == date(2027, 1, 1)
+    assert db.unsynced_day_before(today, "another family") is None
+    db.mark_synced(date(2027, 1, 1), "p")
+    db.mark_synced(date(2027, 1, 2), "p")
+    assert db.unsynced_day_before(today, "p") is None

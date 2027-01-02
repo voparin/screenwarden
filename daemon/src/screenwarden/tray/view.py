@@ -68,10 +68,12 @@ def build_view(statuses: dict[str, dict], me: str, now: float | None = None) -> 
 
     if me in statuses:
         mine = statuses[me]
+        apps = [f"    {app['name']}: {duration(app['seconds'])}" for app in mine.get("apps", [])]
         return View(
             _icon(mine),
             _short(mine["remaining_seconds"]),
-            [_state_line(mine), f"Ma eddig: {duration(mine['used_seconds'])}"],
+            [_state_line(mine), f"Ma eddig: {duration(mine['used_seconds'])}",
+             *(["Ma futott (a szülőd is látja):", *apps] if apps else [])],
         )
 
     lines = []

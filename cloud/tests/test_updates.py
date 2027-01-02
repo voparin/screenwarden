@@ -231,3 +231,16 @@ def test_a_request_made_during_a_sync_is_not_lost():
             connection.execute(text("DROP SCHEMA public CASCADE"))
             connection.execute(text("CREATE SCHEMA public"))
         engine.dispose()
+
+
+def test_an_installed_version_that_does_not_work_is_told(parent):
+    parent.sync()
+    parent.update()
+    failed = {"id": "an earlier request", "error": "the installed version does not work"}
+    new = {"platform": "linux", "version": "0.10.0"}
+    for _ in range(2):  # the laptop keeps repeating it
+        assert "update" not in parent.sync(new, update_failed=failed)
+        device = parent.device()
+        assert (device["version"], device["update_error"]) == ("0.10.0", failed["error"])
+    parent.sync(new)  # it works now
+    assert parent.device()["update_error"] is None
