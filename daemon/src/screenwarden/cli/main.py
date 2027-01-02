@@ -226,9 +226,10 @@ def _start_tray(username: str) -> str | None:
 
 def _start_trays(children: list[str]):
     try:
-        ready = subprocess.run(["/usr/bin/python3", "-I", "-c", TRAY_IMPORTS], capture_output=True).returncode == 0
-    except OSError:
-        ready = False  # no system Python there
+        ready = subprocess.run(["/usr/bin/python3", "-I", "-c", TRAY_IMPORTS],
+                               capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ready = False  # no system Python there, for example
     if not ready:
         print("[--] No tray icon: its packages are missing. Limits work without it.")
         return
@@ -308,12 +309,20 @@ def cmd_install(args):
     since = time.time()
     print("Starting the service...", flush=True)
     _start_service()
-    has_desktop = _install_tray()
+    # The service runs by now, and an update must not be taken back for an icon
+    try:
+        has_desktop = _install_tray()
+    except OSError as e:
+        has_desktop = False
+        print(f"[--] No tray icon: {e}. Limits work without it.")
     paired = bool(raw["cloud"]["device_token"])
     print("Checking that everything works...", flush=True)
     ok = _report(_wait_for_status(since, paired), paired)
     if has_desktop:
-        _start_trays(list(raw["users"]))
+        try:
+            _start_trays(list(raw["users"]))
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"[--] The tray icon did not start now: {e}. Log out and in again.")
     if pairing_error:
         print(f"[!!] {pairing_error}")
         sys.exit(1)

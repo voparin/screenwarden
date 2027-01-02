@@ -266,3 +266,15 @@ def test_a_file_that_cannot_be_written_stays_as_it_was(tmp_path, monkeypatch):
             cli._write(path, "new")
     assert path.read_text() == "old" and list(tmp_path.iterdir()) == [path]
     assert path.stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.parametrize("step", ["_install_tray", "_start_trays"])
+def test_a_problem_with_the_icon_does_not_fail_the_installation(computer, monkeypatch, capsys, step):
+    def fail(*_):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(cli, "_install_tray", lambda: True)
+    monkeypatch.setattr(cli, step, fail)
+    computer.install("SW-ABC123")
+    out = capsys.readouterr().out
+    assert "read-only" in out and out.strip().endswith("Done.")
