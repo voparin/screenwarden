@@ -300,6 +300,16 @@ function deviceCard(device, users) {
   return card;
 }
 
+// What updater.py and update.py report
+const UPDATE_ERRORS = {
+  "the download took too long": "túl sokáig tartott a letöltés",
+  "the new version could not be downloaded or installed": "nem sikerült letölteni vagy telepíteni az új verziót",
+  "the new version did not start": "az új verzió nem indult el",
+  "the update could not be started": "nem sikerült elindítani a frissítést",
+  "not installed with the installer": "a programot nem a telepítő paranccsal telepítették",
+  "not a newer version": "ez a verzió nem újabb a mostaninál",
+};
+
 function versionLine(device) {
   const line = el("div", { className: "version muted" }, el("span", { textContent: `Verzió: ${device.version}` }));
   const { update, update_available: available } = device;
@@ -309,7 +319,7 @@ function versionLine(device) {
       : isOnline(device) ? `Frissítés a(z) ${update.version} verzióra, pár perc.`
         : `A gép bekapcsolása után frissül a(z) ${update.version} verzióra.` }));
   } else if (device.update_error) {
-    line.append(el("span", { className: "warning", textContent: `Nem sikerült a frissítés, a régi verzió fut tovább. (${device.update_error})` }));
+    line.append(el("span", { className: "warning", textContent: `Nem sikerült a frissítés, a régi verzió fut tovább. Ok: ${UPDATE_ERRORS[device.update_error] ?? device.update_error}.` }));
   }
   if (available && (!update || update.overdue)) {
     line.append(button(update || device.update_error ? "Frissítés újra" : `Frissítés erre: ${available}`,

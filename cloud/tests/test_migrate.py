@@ -72,6 +72,7 @@ def test_old_database_keeps_its_data(engine, monkeypatch, stamped):
 
 
 def test_server_upgrades_when_it_starts(engine, monkeypatch):
+    monkeypatch.setattr("cloud.releases.latest", lambda: None)
     old_database(engine, monkeypatch, stamped=False)
     monkeypatch.setattr(db_session, "engine", engine)
     logger = logging.getLogger("uvicorn.error")

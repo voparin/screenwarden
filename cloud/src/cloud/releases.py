@@ -13,7 +13,7 @@ CACHE_SECONDS = 600
 
 _lock = threading.Lock()
 _latest: str | None = None
-_fetched_at: float | None = None
+_looked_up_at: float | None = None
 
 
 def parse(version: str | None) -> tuple[int, ...] | None:
@@ -23,25 +23,28 @@ def parse(version: str | None) -> tuple[int, ...] | None:
     return tuple(int(part) for part in version.split("."))
 
 
-def _fetch() -> str:
-    with urllib.request.urlopen(URL, timeout=5) as resp:
-        version = json.load(resp)["info"]["version"]
-    if parse(version) is None:
-        raise ValueError(f"Unexpected version {version!r}")
-    return version
+def _look_up():
+    global _latest
+    try:
+        with urllib.request.urlopen(URL, timeout=10) as resp:
+            version = json.load(resp)["info"]["version"]
+        if parse(version) is None:
+            raise ValueError(f"Unexpected version {version!r}")
+        _latest = version
+    except Exception as e:
+        logger.warning("Could not look up the newest version: %r", e)
 
 
 def latest() -> str | None:
-    """None if it was never found out. A failed look-up is not repeated at once either."""
-    global _latest, _fetched_at
+    """Never waits: looks it up in the background, and says what is known so far."""
+    global _looked_up_at
     with _lock:
-        if _fetched_at is None or time.monotonic() - _fetched_at > CACHE_SECONDS:
-            try:
-                _latest = _fetch()
-            except (OSError, ValueError, KeyError, TypeError) as e:
-                logger.warning("Could not look up the newest version: %s", e)
-            _fetched_at = time.monotonic()
-        return _latest
+        due = _looked_up_at is None or time.monotonic() - _looked_up_at > CACHE_SECONDS
+        if due:
+            _looked_up_at = time.monotonic()
+    if due:
+        threading.Thread(target=_look_up, daemon=True).start()
+    return _latest
 
 
 def newer_than(version: str | None) -> str | None:

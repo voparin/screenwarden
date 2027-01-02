@@ -8,116 +8,221 @@ from screenwarden.daemon import update
 from screenwarden.daemon.update import Updates
 
 
+@pytest.fixture(autouse=True)
+def files(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setattr(updater, "REQUEST_FILE", data / "update-request.json")
+    monkeypatch.setattr(updater, "RESULT_FILE", data / "update-result.json")
+    monkeypatch.setattr(updater, "STATUS_FILE", data / "status.json")
+    monkeypatch.setattr(update, "UPDATER_COPY", data / "updater.py")
+    monkeypatch.setattr(update, "UNIT_FILE", data / "update.service")
+    return data
+
+
+# --- The daemon's part ---
+
 @pytest.fixture
-def started(tmp_path, monkeypatch):
-    """The commands that would have been run."""
+def systemctl(tmp_path, monkeypatch):
     commands = []
-
-    def run(command, **kwargs):
-        commands.append(command)
-        return SimpleNamespace(returncode=0, stderr="")
-
-    monkeypatch.setattr(updater, "RESULT_FILE", tmp_path / "update.json")
     monkeypatch.setattr(updater, "VENV", tmp_path)
     monkeypatch.setattr(update.sys, "prefix", str(tmp_path))
     monkeypatch.setattr(update, "VERSION", "0.5.0")
-    monkeypatch.setattr(update.subprocess, "run", run)
+    monkeypatch.setattr(update, "_systemctl", lambda *args: commands.append(args))
     return commands
 
 
-def test_each_request_is_started_once(started):
+def finish(error=None):
+    request = updater.read(updater.REQUEST_FILE)
+    updater.write(updater.RESULT_FILE, {"id": request["id"], "error": error})
+    updater.REQUEST_FILE.unlink()
+
+
+def test_each_request_is_tried_once(systemctl, files):
     updates = Updates()
     updates.handle(None)
-    assert started == []
-    updates.handle({"id": "a", "version": "0.10.0"})
-    updates.handle({"id": "a", "version": "0.10.0"})
-    assert len(started) == 1
-    assert started[0][0] == "systemd-run" and started[0][-2:] == ["a", "0.10.0"]
-    assert updates.failed() is None
+    assert systemctl == [] and updates.proven_version() == "0.5.0"
 
-    updater.write_result("a", "failed", "no network")
+    updates.handle({"id": "a", "version": "0.10.0"})
+    started = len(systemctl)
+    assert systemctl[-1] == ("start", "--no-block", "screenwarden-update.service")
+    assert updater.read(updater.REQUEST_FILE) == {"id": "a", "version": "0.10.0"}
+    assert str(files / "updater.py") in (files / "update.service").read_text()
+    compile((files / "updater.py").read_text(), "updater.py", "exec")
+
+    # Also when the parent asked again meanwhile, and in the new version's daemon
+    for request in ("a", "b"):
+        Updates().handle({"id": request, "version": "0.10.0"})
+    assert len(systemctl) == started
+    assert Updates().proven_version() is None and updates.failed() is None
+
+    finish(error="no network")
     assert updates.failed() == {"id": "a", "error": "no network"}
-    Updates().handle({"id": "a", "version": "0.10.0"})  # after a restart too
-    assert len(started) == 1
+    assert updates.proven_version() == "0.5.0"
+    updates.handle({"id": "a", "version": "0.10.0"})
+    assert len(systemctl) == started
     updates.handle({"id": "b", "version": "0.10.0"})
-    assert len(started) == 2
+    assert len(systemctl) > started
+    finish()
+    assert updates.failed() is None
 
 
 @pytest.mark.parametrize("version", ["0.5.0", "0.4.9", "0.6.0.dev1", "--index-url=http://x", "1.0 evil"])
-def test_only_newer_releases_are_installed(started, version):
-    updates = Updates()
-    updates.handle({"id": "a", "version": version})
-    assert started == []
-    assert updates.failed()["id"] == "a"
+def test_only_newer_releases_are_installed(systemctl, version):
+    Updates().handle({"id": "a", "version": version})
+    assert systemctl == []
+    assert Updates().failed() == {"id": "a", "error": "not a newer version"}
 
 
-def test_a_start_that_fails_is_reported(started, monkeypatch):
-    monkeypatch.setattr(update.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1, stderr="busy"))
-    updates = Updates()
-    updates.handle({"id": "a", "version": "0.6.0"})
-    assert updates.failed()["id"] == "a"
+def test_every_failed_start_is_reported(systemctl, monkeypatch, tmp_path):
+    def broken(*args):
+        raise FileNotFoundError("systemctl")
+
+    monkeypatch.setattr(update, "_systemctl", broken)
+    Updates().handle({"id": "a", "version": "0.6.0"})
+    assert Updates().failed() == {"id": "a", "error": "the update could not be started"}
+    assert not Updates().running()
+
+    monkeypatch.setattr(updater, "VENV", tmp_path / "missing")
+    Updates().handle({"id": "b", "version": "0.6.0"})
+    assert Updates().failed() == {"id": "b", "error": "not installed with the installer"}
+
+
+# --- The updater itself ---
+
+class PowerCut(BaseException):
+    pass
 
 
 @pytest.fixture
 def venv(tmp_path, monkeypatch):
-    venv = tmp_path / "screenwarden"
-    (venv / "bin").mkdir(parents=True)
-    (venv / "bin/screenwarden").write_text(f"#!{venv}/bin/python\nold\n")
-    (venv / "bin/python").symlink_to("/usr/bin/python3")
-    monkeypatch.setattr(updater, "VENV", venv)
+    opt = tmp_path / "opt"
+    path = opt / "screenwarden"
+    (path / "bin").mkdir(parents=True)
+    (path / "bin/screenwarden").write_text(f"#!{path}/bin/python\nold\n")
+    (path / "bin/python").symlink_to("/usr/bin/python3")
+    monkeypatch.setattr(updater, "VENV", path)
     monkeypatch.setattr(updater, "start", lambda: None)
+    fake = SimpleNamespace(path=path, opt=opt, pip_code=0)
 
     def pip(command, **kwargs):
-        copy = venv.with_name("screenwarden.new")
+        copy = path.with_name("screenwarden.new")
         (copy / "bin/screenwarden").write_text(f"#!{copy}/bin/python\nnew\n")
-        return SimpleNamespace(returncode=pip.returncode)
+        return SimpleNamespace(returncode=fake.pip_code)
 
-    pip.returncode = 0
+    def content():
+        assert [p.name for p in opt.iterdir()] == ["screenwarden"], "something was left behind"
+        return (path / "bin/screenwarden").read_text()
+
+    fake.content = content
     monkeypatch.setattr(updater.subprocess, "run", pip)
-    return SimpleNamespace(path=venv, pip=pip)
+    monkeypatch.setattr(updater, "works", lambda version: "new" in (path / "bin/screenwarden").read_text())
+    updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0"})
+    return fake
 
 
-def content(venv):
-    assert [p.name for p in venv.path.parent.iterdir()] == ["screenwarden"], "something was left behind"
-    return (venv.path / "bin/screenwarden").read_text()
+def outcome():
+    assert not updater.REQUEST_FILE.exists()
+    return updater.read(updater.RESULT_FILE)
 
 
-def test_the_new_version_takes_the_place_of_the_old(venv, monkeypatch):
-    monkeypatch.setattr(updater, "wait_until_works", lambda version: True)
-    updater.update("0.6.0")
-    assert content(venv) == f"#!{venv.path}/bin/python\nnew\n"
+def test_the_new_version_takes_the_place_of_the_old(venv):
+    updater.main()
+    assert outcome() == {"id": "a", "error": None}
+    assert venv.content() == f"#!{venv.path}/bin/python\nnew\n"
+    updater.main()  # nothing to do
 
 
-def test_a_version_that_does_not_start_is_taken_back(venv, monkeypatch):
-    monkeypatch.setattr(updater, "wait_until_works", lambda version: False)
-    with pytest.raises(updater.UpdateError):
-        updater.update("0.6.0")
-    assert content(venv).endswith("old\n")
+def test_a_version_that_does_not_work_is_taken_back(venv, monkeypatch):
+    monkeypatch.setattr(updater, "works", lambda version: False)
+    updater.main()
+    assert outcome() == {"id": "a", "error": "the new version did not start"}
+    assert venv.content().endswith("old\n")
 
 
 def test_a_failed_download_changes_nothing(venv):
-    venv.pip.returncode = 1
-    with pytest.raises(updater.UpdateError):
-        updater.update("0.6.0")
-    assert content(venv).endswith("old\n")
+    venv.pip_code = 1
+    updater.main()
+    assert "could not be downloaded" in outcome()["error"]
+    assert venv.content().endswith("old\n")
 
 
-def test_works_only_after_two_rounds_of_the_right_version(tmp_path, monkeypatch):
-    status = tmp_path / "status.json"
-    monkeypatch.setattr(updater, "STATUS_FILE", status)
+@pytest.mark.parametrize("good", [True, False])
+def test_finishes_after_a_power_cut_at_any_point(venv, monkeypatch, good):
+    """Cuts the power at the 1st, 2nd, ... step that changes something, until none is left."""
+    monkeypatch.setattr(updater, "works", lambda version: good)
+    steps = SimpleNamespace(left=None)
+
+    def cut(real):
+        def step(*args, **kwargs):
+            if steps.left is not None:
+                if steps.left == 0:
+                    steps.left = None
+                    raise PowerCut
+                steps.left -= 1
+            return real(*args, **kwargs)
+        return step
+
+    for owner, name in ((updater.Path, "rename"), (updater.Path, "unlink"), (updater.os, "replace"),
+                        (updater.shutil, "rmtree"), (updater.shutil, "copytree"), (updater, "start"),
+                        (updater.subprocess, "run")):
+        monkeypatch.setattr(owner, name, cut(getattr(owner, name)))
+
+    at, cuts = 0, 0
+    while True:
+        (venv.path / "bin/screenwarden").write_text(f"#!{venv.path}/bin/python\nold\n")
+        updater.RESULT_FILE.unlink(missing_ok=True)
+        updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0"})
+        steps.left = at
+        try:
+            updater.main()
+            break  # went through without reaching this step
+        except PowerCut:
+            cuts += 1
+        assert venv.path.exists() or (venv.opt / "screenwarden.old").exists()
+        updater.main()
+        assert outcome()["error"] == (None if good else "the new version did not start")
+        assert venv.content().endswith("new\n" if good else "old\n"), f"cut at step {at}"
+        at += 1
+    steps.left = None
+    assert cuts >= 8
+
+
+def test_a_failed_way_back_keeps_the_old_version_and_is_repeated(venv, monkeypatch):
+    monkeypatch.setattr(updater, "works", lambda version: False)
+    real = updater.replace_with
+
+    def stuck(replacement, aside):
+        if aside.name.endswith("broken"):
+            raise OSError("busy")
+        real(replacement, aside)
+
+    monkeypatch.setattr(updater, "replace_with", stuck)
+    with pytest.raises(SystemExit):
+        updater.main()
+    assert (venv.opt / "screenwarden.old").exists() and updater.REQUEST_FILE.exists()
+    monkeypatch.setattr(updater, "replace_with", real)
+    updater.main()
+    assert outcome()["error"] and venv.content().endswith("old\n")
+
+
+def test_works_only_after_two_rounds_of_one_process(monkeypatch):
     clock = [0.0]
     rounds = []
 
     def sleep(seconds):
         clock[0] += seconds
-        if rounds and clock[0] >= rounds[0][0]:
-            status.write_text(json.dumps(rounds.pop(0)[1]))
+        if rounds and clock[0] >= rounds[0]["updated_at"]:
+            updater.STATUS_FILE.write_text(json.dumps(rounds.pop(0)))
+
+    def run(*statuses):
+        updater.STATUS_FILE.unlink(missing_ok=True)
+        clock[0] = 0
+        rounds[:] = [{"version": v, "pid": pid, "updated_at": at} for v, pid, at in statuses]
+        return updater.works("0.6.0")
 
     monkeypatch.setattr(updater.time, "sleep", sleep)
     monkeypatch.setattr(updater.time, "monotonic", lambda: clock[0])
-    rounds[:] = [(1, {"version": "0.5.0", "updated_at": 1}), (5, {"version": "0.6.0", "updated_at": 5}),
-                 (35, {"version": "0.6.0", "updated_at": 35})]
-    assert updater.wait_until_works("0.6.0") and clock[0] >= 35
-    clock[0] = 0
-    rounds[:] = [(1, {"version": "0.7.0", "updated_at": 40})]  # and then it crashed
-    assert not updater.wait_until_works("0.7.0")
+    assert run(("0.5.0", 1, 1), ("0.5.0", 1, 31), ("0.6.0", 2, 35), ("0.6.0", 2, 65))
+    assert not run(("0.6.0", 2, 5))
+    assert not run(*[("0.6.0", pid, pid * 10) for pid in range(1, 9)]), "it keeps crashing"

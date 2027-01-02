@@ -153,7 +153,7 @@ def run():
                     result = cloud.sync(
                         users={u: db.get_usage_today(u, today) for u in trackers},
                         today=today,
-                        version=VERSION,
+                        version=updates.proven_version(),
                         update_failed=updates.failed(),
                     )
                     if result.ok:
@@ -230,6 +230,7 @@ def _write_status(trackers: dict[str, Tracker], db: Database, today: date, cloud
     """What the installer reads to tell whether everything works. Root only."""
     status = {
         "version": VERSION,
+        "pid": os.getpid(),
         "updated_at": time.time(),
         "cloud_ok_at": cloud_ok_at,
         "users": {

@@ -1,7 +1,7 @@
 """Starts the update the parent asked for, and tells how it went. See updater.py."""
-import json
 import logging
 import re
+import shutil
 import subprocess
 import sys
 from importlib.metadata import version
@@ -14,50 +14,78 @@ logger = logging.getLogger(__name__)
 # Read once: during an update the files on disk are already the next version's
 VERSION = version("screenwarden")
 
+UNIT = "screenwarden-update.service"
+UNIT_FILE = Path("/etc/systemd/system") / UNIT
+# Outside the environment, which gets replaced
+UPDATER_COPY = Path("/var/lib/screenwarden/updater.py")
+
+# Apart from the daemon's own unit, so that restarting that does not stop it
+UNIT_TEXT = """\
+[Unit]
+Description=screenwarden update asked for on the parent page
+ConditionPathExists={request}
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+ExecStart={python} -I {updater}
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
+"""
+
 
 def _parse(text: str) -> tuple[int, ...]:
     return tuple(int(part) for part in text.split("."))
 
 
+def _systemctl(*args: str):
+    subprocess.run(["systemctl", *args], check=True, capture_output=True, timeout=30)
+
+
 class Updates:
-    def __init__(self):
-        self._started: str | None = None
+    def running(self) -> bool:
+        return updater.REQUEST_FILE.exists()
+
+    def proven_version(self) -> str | None:
+        """Not told during an update: this may be the new version, which might yet be taken back."""
+        return None if self.running() else VERSION
 
     def failed(self) -> dict | None:
         """What to report to the cloud about the last update."""
-        last = self._last()
-        if last.get("state") != "failed":
-            return None
-        return {"id": last["id"], "error": last.get("error") or "unknown error"}
+        last = updater.read(updater.RESULT_FILE)
+        return {"id": last["id"], "error": last["error"]} if last.get("error") else None
 
     def handle(self, wanted: dict | None):
         """Each request is tried once. The cloud repeats it until it hears how it went."""
-        if not wanted or wanted["id"] in (self._started, self._last().get("id")):
+        if not wanted or updater.read(updater.RESULT_FILE).get("id") == wanted["id"]:
             return
-        self._started = wanted["id"]
-        target = wanted["version"]
-        # Only ever forward, and only to a plain release
-        if not re.fullmatch(r"\d{1,5}(\.\d{1,5}){1,3}", target) or _parse(target) <= _parse(VERSION):
-            logger.warning("Ignored an update to %r", target)
-            updater.write_result(wanted["id"], "failed", "not a newer version")
-            return
-        if not Path(sys.prefix).samefile(updater.VENV):
-            updater.write_result(wanted["id"], "failed", "not installed with the installer")
-            return
-        logger.info("Updating to %s", target)
-        # A unit of its own, so that restarting this service does not stop it
-        started = subprocess.run(
-            ["systemd-run", "--quiet", "--collect", "--unit=screenwarden-update",
-             str(Path(sys.executable).resolve()), "-I", updater.__file__, wanted["id"], target],
-            capture_output=True, text=True, timeout=30)
-        if started.returncode != 0:
-            logger.warning("Could not start the update: %s", started.stderr.strip())
-            updater.write_result(wanted["id"], "failed", "the update could not be started")
+        if self.running():
+            return  # systemd takes care of it
+        try:
+            self._start(wanted["id"], wanted["version"])
+        except Exception as e:
+            logger.exception("Could not start the update")
+            updater.REQUEST_FILE.unlink(missing_ok=True)
+            updater.write(updater.RESULT_FILE, {
+                "id": wanted["id"],
+                "error": str(e) if isinstance(e, updater.UpdateError) else "the update could not be started"})
 
     @staticmethod
-    def _last() -> dict:
-        try:
-            last = json.loads(updater.RESULT_FILE.read_text())
-            return last if isinstance(last, dict) and "id" in last else {}
-        except (OSError, ValueError):
-            return {}
+    def _start(update_id: str, target: str):
+        if not updater.VENV.is_dir() or not updater.VENV.samefile(sys.prefix):
+            raise updater.UpdateError("not installed with the installer")
+        # Only ever forward, and only to a plain release
+        if not re.fullmatch(r"\d{1,5}(\.\d{1,5}){1,3}", target) or _parse(target) <= _parse(VERSION):
+            raise updater.UpdateError("not a newer version")
+        logger.info("Updating to %s", target)
+        shutil.copyfile(updater.__file__, UPDATER_COPY)
+        UNIT_FILE.write_text(UNIT_TEXT.format(
+            request=updater.REQUEST_FILE, python=Path(sys.executable).resolve(), updater=UPDATER_COPY))
+        _systemctl("daemon-reload")
+        _systemctl("enable", "--quiet", UNIT)
+        updater.write(updater.REQUEST_FILE, {"id": update_id, "version": target})
+        _systemctl("start", "--no-block", UNIT)

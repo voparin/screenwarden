@@ -1,5 +1,5 @@
 import io
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -90,11 +90,28 @@ def test_a_silent_update_can_be_asked_for_again(parent, db_session):
     assert parent.sync()["update"]["id"] == first, "a second click must not start it twice"
 
     device = db_session.query(Device).one()
-    device.update_requested_at = datetime.utcnow() - timedelta(minutes=20)
+    device.update_requested_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=20)
     db_session.commit()
     assert parent.device()["update"]["overdue"] is True
     parent.update()
     assert parent.sync()["update"]["id"] != first
+
+
+def test_an_error_goes_away_with_a_new_version(parent):
+    parent.sync()
+    parent.update()
+    parent.sync(update_failed={"id": parent.sync()["update"]["id"], "error": "x"})
+    parent.sync()
+    assert parent.device()["update_error"] == "x"
+    parent.sync({"platform": "linux", "version": "0.10.0"})  # installed by hand
+    assert parent.device()["update_error"] is None
+
+
+def test_an_update_lasts_until_the_version_is_told(parent):
+    parent.sync()
+    parent.update()
+    assert parent.sync(client_info=None)["update"]  # what the laptop sends meanwhile
+    assert parent.device()["version"] == "0.5.0" and parent.device()["update"]
 
 
 def test_other_families_cannot_update_it(parent, client):
@@ -107,18 +124,32 @@ def test_other_families_cannot_update_it(parent, client):
 def test_newest_version_comes_from_pypi_and_is_kept(monkeypatch):
     monkeypatch.undo()
     monkeypatch.setattr(releases, "_latest", None)
-    monkeypatch.setattr(releases, "_fetched_at", None)
-    answers = [b'{"info": {"version": "0.6.0"}}', b'{"info": {"version": "1.0rc1"}}']
+    monkeypatch.setattr(releases, "_looked_up_at", None)
+    answers = [b'{"info": {"version": "0.6.0"}}', b'{"info": {"version": "1.0rc1"}}', b'{"info"']
     calls = []
 
     def urlopen(url, timeout):
         calls.append(url)
         return io.BytesIO(answers[len(calls) - 1])
 
+    class Thread:  # runs when the test says so
+        def __init__(self, target, daemon):
+            waiting.append(target)
+
+        def start(self):
+            pass
+
+    waiting = []
     monkeypatch.setattr(releases.urllib.request, "urlopen", urlopen)
-    assert releases.latest() == "0.6.0"
-    assert releases.latest() == "0.6.0" and len(calls) == 1
-    monkeypatch.setattr(releases, "_fetched_at", releases.time.monotonic() - 601)
-    assert releases.latest() == "0.6.0" and len(calls) == 2, "a test version is not offered"
+    monkeypatch.setattr(releases.threading, "Thread", Thread)
+    assert releases.latest() is None and releases.latest() is None
+    assert len(waiting) == 1
+    waiting.pop()()
+    assert releases.latest() == "0.6.0" and not waiting
+    for what in ("a test version is not offered", "a broken answer changes nothing"):
+        monkeypatch.setattr(releases, "_looked_up_at", releases.time.monotonic() - 601)
+        assert releases.latest() == "0.6.0"
+        waiting.pop()()
+        assert releases.latest() == "0.6.0", what
     assert releases.newer_than("0.5.9") == "0.6.0"
     assert releases.newer_than("0.6.0") is None

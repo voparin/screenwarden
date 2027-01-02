@@ -34,9 +34,19 @@ remove_system_package() {
     || log "Could not remove it. Remove it by hand: pip uninstall screenwarden"
 }
 
+# An update from the parent page may be under way. What is installed by hand wins.
+stop_update() {
+  systemctl disable --now screenwarden-update 2>/dev/null || true
+  rm -f /etc/systemd/system/screenwarden-update.service /var/lib/screenwarden/update-request.json
+  if [[ ! -e "$VENV" && -e "$VENV.old" ]]; then
+    mv "$VENV.old" "$VENV"
+  fi
+  rm -rf "$VENV".{new,old,broken}
+}
+
 uninstall() {
   log "Uninstalling screenwarden..."
-  systemctl stop screenwarden-update 2>/dev/null || true
+  stop_update
   systemctl disable --now screenwarden 2>/dev/null || true
   pkill -f "^/usr/bin/python3 -I $VENV/lib/.*/tray/__main__\.py" || true
   remove_system_package
@@ -47,7 +57,7 @@ uninstall() {
       rm -f "$BIN_DIR/$name"
     fi
   done
-  rm -rf "$VENV" "$VENV".{new,old,broken} /etc/screenwarden /var/lib/screenwarden /run/screenwarden
+  rm -rf "$VENV" /etc/screenwarden /var/lib/screenwarden /run/screenwarden
   rm -f "$UNIT" /etc/xdg/autostart/screenwarden-tray.desktop
   systemctl daemon-reload
   log "screenwarden has been uninstalled."
@@ -142,6 +152,7 @@ main() {
 
   log "Checking Python..."
   check_python
+  stop_update
   install_package
   install_tray_packages
   choose_child

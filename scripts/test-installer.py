@@ -26,6 +26,7 @@ SCRIPT = Path(__file__).with_name("get-screenwarden.sh")
 UNIT = "/etc/systemd/system/screenwarden.service"
 CONFIG = "/etc/screenwarden/config.yaml"
 LEFTOVERS = (f"ls -d /opt/screenwarden* /etc/screenwarden /var/lib/screenwarden /run/screenwarden {UNIT} "
+             "/etc/systemd/system/screenwarden-update* /etc/systemd/system/*/screenwarden-update* "
              "/etc/xdg/autostart/screenwarden* /usr/local/bin/screenwarden* 2>/dev/null")
 
 
@@ -44,7 +45,8 @@ class FakeCloud(BaseHTTPRequestHandler):
             else:
                 status, reply = 410, {}
         else:
-            FakeCloud.version = body["client"]["version"]
+            if "client" in body:
+                FakeCloud.version = body["client"]["version"]
             FakeCloud.failed = body.get("update_failed")
             if FakeCloud.update:
                 reply["update"] = FakeCloud.update
@@ -105,6 +107,14 @@ def update_from_the_parent_page():
 
     # The broken one is replaced by the one before it
     FakeCloud.update = {"id": "u2", "version": "99.1.0"}
+    installed = lambda: sh("/opt/screenwarden/bin/python -I -c 'from importlib.metadata import version as v; "
+                           "print(v(\"screenwarden\"))'", check=False).strip()
+    wait_for("the broken version", lambda: installed() == "99.1.0")
+    # As if the computer was switched off now and on again later
+    sh("sudo systemctl stop screenwarden-update")
+    assert sh("systemctl is-enabled screenwarden-update").strip() == "enabled"
+    assert sh("ls -d /opt/screenwarden*").split() == ["/opt/screenwarden", "/opt/screenwarden.old"]
+    sh("sudo systemctl start --no-block screenwarden-update")
     wait_for("the report of the failure", lambda: FakeCloud.failed and FakeCloud.failed["id"] == "u2", seconds=420)
     assert FakeCloud.failed["error"] == "the new version did not start"
     FakeCloud.update = None

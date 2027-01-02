@@ -65,7 +65,10 @@ def sync(
     commands_out = []
     config_out = {}
 
+    # Devices leave this out until an update has proven itself
     if body.client:
+        if body.client.version != device.version:
+            device.update_error = None
         device.platform, device.version = body.client.platform, body.client.version
     if device.update_id:
         failed = body.update_failed and body.update_failed.id == device.update_id

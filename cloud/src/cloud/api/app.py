@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from cloud import releases
 from cloud.api.limiter import limiter
 from cloud.api.routes import auth, children, devices, users, sync
 from cloud.db import migrate, session
@@ -13,6 +14,7 @@ from cloud.web import mount_web
 async def migrated(app: FastAPI):
     # If this fails the server does not start, and Render keeps the old version
     migrate.upgrade(session.engine)
+    releases.latest()  # starts looking it up
     yield
 
 

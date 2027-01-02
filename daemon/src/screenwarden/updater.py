@@ -1,13 +1,13 @@
 """Updates screenwarden when the parent asks for it on the parent page.
 
-The daemon starts this file apart from itself, with the system's Python, because
-the update replaces the daemon's own environment and restarts it. So: standard
-library only, and nothing from this package.
+Runs apart from the daemon, from a copy outside the environment and with the
+system's Python, because it replaces that environment and restarts the daemon. So:
+standard library only, and nothing from this package. See daemon/update.py.
 
-The new version is prepared in a copy, next to the running one, and then the two
-are swapped. If the new one does not start to work, the old one comes back.
-
-Usage: updater.py ID VERSION   (root)
+The new version is prepared in a copy, next to the running one, and then the two are
+swapped. If the new one does not work, the old one comes back. The request file says
+how far this got, so that it is finished after a power cut too: systemd starts this
+again at boot for as long as that file exists.
 """
 import json
 import os
@@ -19,26 +19,47 @@ from pathlib import Path
 
 VENV = Path("/opt/screenwarden")
 STATUS_FILE = Path("/run/screenwarden/status.json")
-RESULT_FILE = Path("/var/lib/screenwarden/update.json")
+REQUEST_FILE = Path("/var/lib/screenwarden/update-request.json")
+RESULT_FILE = Path("/var/lib/screenwarden/update-result.json")
 # The daemon writes its status twice a minute
 START_TIMEOUT_SECONDS = 90
 
 
 class UpdateError(Exception):
-    """Its text is shown to the parent."""
+    """Its text is shown to the parent, translated in app.js."""
 
 
-def write_result(update_id: str, state: str, error: str | None = None):
-    new = RESULT_FILE.with_name(RESULT_FILE.name + ".new")
+def beside(suffix: str) -> Path:
+    return VENV.with_name(f"{VENV.name}.{suffix}")
+
+
+def write(path: Path, data: dict):
+    new = path.with_name(path.name + ".new")
     fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        json.dump({"id": update_id, "state": state, "error": error}, f)
-    os.replace(new, RESULT_FILE)
+        json.dump(data, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(new, path)
 
 
-def prepare(new: Path, version: str):
+def read(path: Path) -> dict:
+    """Empty if there is none."""
+    try:
+        data = json.loads(path.read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def remove(path: Path):
+    if path.exists():
+        shutil.rmtree(path)
+
+
+def prepare(version: str):
     """A copy of the environment with the new version in it."""
-    shutil.rmtree(new, ignore_errors=True)
+    new = beside("new")
     shutil.copytree(VENV, new, symlinks=True)
     try:
         pip = subprocess.run(
@@ -56,16 +77,16 @@ def prepare(new: Path, version: str):
         content = command.read_bytes()
         if content.startswith(b"#!") and bytes(new) in content:
             command.write_bytes(content.replace(bytes(new), bytes(VENV)))
+    os.sync()
 
 
-def swap(new: Path, old: Path):
-    shutil.rmtree(old, ignore_errors=True)
-    VENV.rename(old)
-    try:
-        new.rename(VENV)
-    except OSError:
-        old.rename(VENV)
-        raise
+def replace_with(replacement: Path, aside: Path):
+    """Can be repeated after it was interrupted anywhere."""
+    if replacement.exists():
+        if VENV.exists():
+            remove(aside)
+            VENV.rename(aside)
+        replacement.rename(VENV)
 
 
 def start():
@@ -76,52 +97,77 @@ def start():
         print(f"screenwarden install: {e}", flush=True)
 
 
-def wait_until_works(version: str) -> bool:
-    """True once this version went through its loop twice, so it does not just crash later."""
+def works(version: str) -> bool:
+    """True once one process of this version went through its loop twice."""
     first = None
     deadline = time.monotonic() + START_TIMEOUT_SECONDS
     while time.monotonic() < deadline:
-        try:
-            status = json.loads(STATUS_FILE.read_text())
-            if status.get("version") == version:
-                first = first or status["updated_at"]
-                if status["updated_at"] > first:
-                    return True
-        except (OSError, ValueError, KeyError):
-            pass
+        status = read(STATUS_FILE)
+        if status.get("version") == version and "pid" in status and "updated_at" in status:
+            if first is None or first["pid"] != status["pid"]:
+                first = status
+            elif status["updated_at"] > first["updated_at"]:
+                return True
         time.sleep(1)
     return False
 
 
-def update(version: str):
-    new, old = (VENV.with_name(VENV.name + suffix) for suffix in (".new", ".old"))
-    try:
-        prepare(new, version)
-        swap(new, old)
-        start()
-        if not wait_until_works(version):
-            broken = VENV.with_name(VENV.name + ".broken")
-            swap(old, broken)
-            shutil.rmtree(broken, ignore_errors=True)
+def run(request: dict):
+    """Ends with the new version, or with the old one and an UpdateError."""
+    version = request["version"]
+
+    def phase(name: str):
+        request["phase"] = name
+        write(REQUEST_FILE, request)
+
+    if request.get("phase", "prepare") == "prepare":
+        try:
+            for leftover in ("new", "old", "broken"):
+                remove(beside(leftover))
+            prepare(version)
+        except BaseException:
+            shutil.rmtree(beside("new"), ignore_errors=True)
+            raise
+        phase("check")
+
+    if request["phase"] == "check":
+        try:
+            replace_with(beside("new"), aside=beside("old"))
             start()
-            raise UpdateError("the new version did not start")
-    finally:
-        shutil.rmtree(new, ignore_errors=True)
-        if VENV.exists():
-            shutil.rmtree(old, ignore_errors=True)
+            ok = works(version)
+        except Exception as e:
+            print(f"Check failed: {e!r}", flush=True)
+            ok = False
+        phase("keep" if ok else "go back")
+
+    if request["phase"] == "go back":
+        # If this fails nothing is deleted, and systemd runs it again
+        replace_with(beside("old"), aside=beside("broken"))
+        start()
+        for leftover in ("new", "broken"):
+            shutil.rmtree(beside(leftover), ignore_errors=True)
+        raise UpdateError("the new version did not start")
+
+    shutil.rmtree(beside("old"), ignore_errors=True)
 
 
 def main():
-    update_id, version = sys.argv[1:]
-    print(f"Updating to {version}", flush=True)
-    try:
-        update(version)
-    except Exception as e:
-        print(f"Update failed: {e!r}", flush=True)
-        write_result(update_id, "failed", str(e) if isinstance(e, UpdateError) else type(e).__name__)
-        sys.exit(1)
-    write_result(update_id, "done")
-    print("Updated", flush=True)
+    request = read(REQUEST_FILE)
+    if not request:
+        return
+    result = {"id": request["id"], "error": None}
+    if read(RESULT_FILE).get("id") != request["id"]:
+        print(f"Updating to {request['version']}, phase: {request.get('phase', 'prepare')}", flush=True)
+        try:
+            run(request)
+            print("Updated", flush=True)
+        except Exception as e:
+            print(f"Update failed: {e!r}", flush=True)
+            if not isinstance(e, UpdateError) and request.get("phase", "prepare") != "prepare":
+                sys.exit(1)  # half done: systemd tries again
+            result["error"] = str(e) if isinstance(e, UpdateError) else type(e).__name__
+        write(RESULT_FILE, result)
+    REQUEST_FILE.unlink()
 
 
 if __name__ == "__main__":
