@@ -39,16 +39,31 @@ remove_system_package() {
 stop_update() {
   systemctl disable --now screenwarden-update 2>/dev/null || true
   rm -f /etc/systemd/system/screenwarden-update.service /var/lib/screenwarden/update-request.json
-  if [[ ! -e "$VENV" && -e "$VENV.old" ]]; then
+  rm -rf "$VENV".{new,broken}
+  # Still there: the new version has not proven itself, so go back first
+  if [[ -e "$VENV.old" ]]; then
+    [[ ! -e "$VENV" ]] || mv "$VENV" "$VENV.broken"
     mv "$VENV.old" "$VENV"
+    rm -rf "$VENV.broken"
+    systemctl try-restart screenwarden 2>/dev/null || true
   fi
-  rm -rf "$VENV".{new,old,broken}
+}
+
+# From here on neither the service nor the updater changes what this script does
+keep_updates_away() {
+  mkdir -p /run/screenwarden
+  touch "$HOLD"
+  trap 'rm -f "$HOLD"' EXIT
+  stop_update
+  exec 9>/run/screenwarden/update.lock
+  until flock -w 2 9; do stop_update; done
 }
 
 uninstall() {
   log "Uninstalling screenwarden..."
+  keep_updates_away
   systemctl disable --now screenwarden 2>/dev/null || true
-  stop_update
+  stop_update  # in case the service was just starting one
   pkill -f "^/usr/bin/python3 -I $VENV/lib/.*/tray/__main__\.py" || true
   remove_system_package
 
@@ -153,11 +168,7 @@ main() {
 
   log "Checking Python..."
   check_python
-  # The service must not start the update again while this works
-  mkdir -p /run/screenwarden
-  touch "$HOLD"
-  trap 'rm -f "$HOLD"' EXIT
-  stop_update
+  keep_updates_away
   install_package
   install_tray_packages
   choose_child

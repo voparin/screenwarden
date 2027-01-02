@@ -10,6 +10,7 @@ logger = logging.getLogger(__name__)
 
 URL = "https://pypi.org/pypi/screenwarden/json"
 CACHE_SECONDS = 600
+RETRY_SECONDS = 30
 
 _lock = threading.Lock()
 _latest: str | None = None
@@ -24,7 +25,7 @@ def parse(version: str | None) -> tuple[int, ...] | None:
 
 
 def _look_up():
-    global _latest
+    global _latest, _looked_up_at
     try:
         with urllib.request.urlopen(URL, timeout=10) as resp:
             version = json.load(resp)["info"]["version"]
@@ -33,6 +34,7 @@ def _look_up():
         _latest = version
     except Exception as e:
         logger.warning("Could not look up the newest version: %r", e)
+        _looked_up_at = time.monotonic() - CACHE_SECONDS + RETRY_SECONDS
 
 
 def latest() -> str | None:

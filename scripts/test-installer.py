@@ -114,6 +114,12 @@ def update_from_the_parent_page():
     sh("sudo systemctl stop screenwarden-update")
     assert sh("systemctl is-enabled screenwarden-update").strip() == "enabled"
     assert sh("ls -d /opt/screenwarden*").split() == ["/opt/screenwarden", "/opt/screenwarden.old"]
+    # The installer meanwhile goes back to the version that worked, even if it cannot install
+    hopeless = piped().replace(WHEEL, "screenwarden==98.0.0")
+    assert subprocess.run(hopeless, shell=True).returncode != 0
+    assert installed() == "99.0.0"
+    wait_for("the broken version again", lambda: installed() == "99.1.0")
+    sh("sudo systemctl stop screenwarden-update")
     sh("sudo systemctl start --no-block screenwarden-update")
     wait_for("the report of the failure", lambda: FakeCloud.failed and FakeCloud.failed["id"] == "u2", seconds=420)
     assert FakeCloud.failed["error"] == "the new version did not start"

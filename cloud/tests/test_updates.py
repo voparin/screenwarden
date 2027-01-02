@@ -163,5 +163,10 @@ def test_newest_version_comes_from_pypi_and_is_kept(monkeypatch):
         assert releases.latest() == "0.6.0"
         waiting.pop()()
         assert releases.latest() == "0.6.0", what
+        assert not waiting
+        monkeypatch.setattr(releases, "_looked_up_at", releases._looked_up_at - 31)
+        assert releases.latest() == "0.6.0"
+        assert len(waiting) == 1, "a failure is tried again soon"
+        waiting.clear()
     assert releases.newer_than("0.5.9") == "0.6.0"
     assert releases.newer_than("0.6.0") is None

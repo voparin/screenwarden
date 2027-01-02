@@ -91,5 +91,5 @@ class Updates:
             request=updater.REQUEST_FILE, python=Path(sys.executable).resolve(), updater=UPDATER_COPY), 0o644)
         _systemctl("daemon-reload")
         _systemctl("enable", "--quiet", UNIT)
-        updater.write(updater.REQUEST_FILE, {"id": update_id, "version": target})
+        updater.write(updater.REQUEST_FILE, {"id": update_id, "version": target, "from": VERSION})
         _systemctl("start", "--no-block", UNIT)

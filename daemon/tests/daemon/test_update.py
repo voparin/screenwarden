@@ -15,6 +15,7 @@ def files(tmp_path, monkeypatch):
     monkeypatch.setattr(updater, "REQUEST_FILE", data / "update-request.json")
     monkeypatch.setattr(updater, "RESULT_FILE", data / "update-result.json")
     monkeypatch.setattr(updater, "STATUS_FILE", data / "status.json")
+    monkeypatch.setattr(updater, "LOCK_FILE", data / "update.lock")
     monkeypatch.setattr(update, "UPDATER_COPY", data / "updater.py")
     monkeypatch.setattr(update, "UNIT_FILE", data / "update.service")
     monkeypatch.setattr(update, "HOLD_FILE", data / "no-update")
@@ -46,7 +47,7 @@ def test_each_request_is_tried_once(systemctl, files):
 
     updates.handle({"id": "a", "version": "0.10.0"})
     assert systemctl[-1] == ("start", "--no-block", "screenwarden-update.service")
-    assert updater.read(updater.REQUEST_FILE) == {"id": "a", "version": "0.10.0"}
+    assert updater.read(updater.REQUEST_FILE) == {"id": "a", "version": "0.10.0", "from": "0.5.0"}
     assert str(files / "updater.py") in (files / "update.service").read_text()
     compile((files / "updater.py").read_text(), "updater.py", "exec")
 
@@ -126,13 +127,21 @@ def venv(tmp_path, monkeypatch):
     monkeypatch.setattr(updater.subprocess, "run", pip)
     fake.works = True
 
-    def check(version, cloud):
-        assert "new" in (path / "bin/screenwarden").read_text()
+    fake.old_works = True
+
+    def check(version, cloud=True):
+        text = (path / "bin/screenwarden").read_text()
+        if version == "0.5.0":
+            assert "old" in text and not cloud
+            if not fake.old_works:
+                raise updater.UpdateError("the new version did not start")
+            return
+        assert "new" in text and cloud
         if not fake.works:
             raise updater.UpdateError("the new version did not start")
 
     monkeypatch.setattr(updater, "check", check)
-    updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0"})
+    updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0", "from": "0.5.0"})
     return fake
 
 
@@ -193,7 +202,7 @@ def test_finishes_after_a_power_cut_at_any_point(venv, monkeypatch, good):
     while True:
         (venv.path / "bin/screenwarden").write_text(f"#!{venv.path}/bin/python\nold\n")
         updater.RESULT_FILE.unlink(missing_ok=True)
-        updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0"})
+        updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0", "from": "0.5.0"})
         steps.left = at
         try:
             updater.main()
@@ -207,6 +216,31 @@ def test_finishes_after_a_power_cut_at_any_point(venv, monkeypatch, good):
         at += 1
     steps.left = None
     assert cuts >= 8
+
+
+def test_the_old_version_has_to_run_again_before_it_is_over(venv):
+    venv.works = venv.old_works = False
+    with pytest.raises(SystemExit):
+        updater.main()
+    assert updater.REQUEST_FILE.exists() and not updater.RESULT_FILE.exists()
+    venv.old_works = True
+    updater.main()
+    assert outcome()["error"] == "the new version did not start"
+    assert venv.content().endswith("old\n")
+
+
+def test_a_full_disk_is_reported(venv, monkeypatch):
+    real = updater.write
+
+    def write(path, data):
+        if (venv.opt / "screenwarden.new").exists():
+            raise OSError(28, "No space left on device")
+        real(path, data)
+
+    monkeypatch.setattr(updater, "write", write)
+    updater.main()
+    assert outcome()["error"] == "OSError"
+    assert venv.content().endswith("old\n")
 
 
 def test_a_failed_way_back_keeps_the_old_version_and_is_repeated(venv, monkeypatch):

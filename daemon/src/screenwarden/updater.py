@@ -9,6 +9,7 @@ swapped. If the new one does not work, the old one comes back. The request file 
 how far this got, so that it is finished after a power cut too: systemd starts this
 again at boot for as long as that file exists.
 """
+import fcntl
 import json
 import os
 import shutil
@@ -21,6 +22,8 @@ VENV = Path("/opt/screenwarden")
 STATUS_FILE = Path("/run/screenwarden/status.json")
 REQUEST_FILE = Path("/var/lib/screenwarden/update-request.json")
 RESULT_FILE = Path("/var/lib/screenwarden/update-result.json")
+# Held by this or by the installer, whichever is at work
+LOCK_FILE = Path("/run/screenwarden/update.lock")
 # The daemon writes its status twice a minute
 START_TIMEOUT_SECONDS = 90
 # The free server may have to wake up first
@@ -69,6 +72,14 @@ def remove(path: Path):
         shutil.rmtree(path)
 
 
+def discard(path: Path):
+    """An environment under its own name is always whole, so move it away before deleting it."""
+    remove(beside("broken"))
+    if path.exists():
+        path.rename(beside("broken"))
+        remove(beside("broken"))
+
+
 def prepare(version: str):
     """A copy of the environment with the new version in it."""
     new = beside("new")
@@ -109,8 +120,8 @@ def start():
         print(f"screenwarden install: {e}", flush=True)
 
 
-def check(version: str, cloud: bool):
-    """Returns once one process of this version went through its loop twice, and reached the cloud if asked."""
+def check(version: str, cloud: bool = True):
+    """Returns once one process of this version went through its loop twice, and reached the cloud."""
     first = None
     looped = False
     started = time.monotonic()
@@ -134,25 +145,24 @@ def run(request: dict):
     version = request["version"]
 
     def phase(name: str):
+        write(REQUEST_FILE, {**request, "phase": name})
         request["phase"] = name
-        write(REQUEST_FILE, request)
 
     if request.get("phase", "prepare") == "prepare":
         try:
-            for leftover in ("new", "old", "broken"):
-                remove(beside(leftover))
+            for leftover in ("new", "old"):
+                discard(beside(leftover))
             prepare(version)
+            phase("check")
         except BaseException:
             shutil.rmtree(beside("new"), ignore_errors=True)
             raise
-        request["cloud"] = bool(read(STATUS_FILE).get("cloud_ok_at"))
-        phase("check")
 
     if request["phase"] == "check":
         try:
             replace_with(beside("new"), aside=beside("old"))
             start()
-            check(version, request["cloud"])
+            check(version)
         except Exception as e:
             print(f"Check failed: {e!r}", flush=True)
             request["error"] = str(e) if isinstance(e, UpdateError) else type(e).__name__
@@ -164,14 +174,28 @@ def run(request: dict):
         # If this fails nothing is deleted, and systemd runs it again
         replace_with(beside("old"), aside=beside("broken"))
         start()
+        try:
+            check(request["from"], cloud=False)
+        except UpdateError:
+            raise RuntimeError("the old version is not running yet")
         for leftover in ("new", "broken"):
             shutil.rmtree(beside(leftover), ignore_errors=True)
         raise UpdateError(request["error"])
 
-    shutil.rmtree(beside("old"), ignore_errors=True)
+    try:
+        discard(beside("old"))
+    except OSError as e:
+        print(f"Could not clean up: {e!r}", flush=True)  # the next update does
 
 
 def main():
+    LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with open(LOCK_FILE, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        handle_request()
+
+
+def handle_request():
     request = read(REQUEST_FILE)
     if not request:
         REQUEST_FILE.unlink(missing_ok=True)  # unreadable: the cloud asks again
