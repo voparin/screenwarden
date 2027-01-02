@@ -150,6 +150,7 @@ def run():
             now = datetime.now()
             today = date.today()
 
+            limits_work = True
             for username, tracker in trackers.items():
                 active = False
                 # Nothing that fails for one child may keep the lock from coming
@@ -161,6 +162,7 @@ def run():
                     if tracker.state != prev_state:
                         _handle_state_change(tracker.state, prev_state, enforcers[username], tracker)
                 except Exception:
+                    limits_work = False
                     logger.exception("Could not count the time of %s", username)
                 # Kept only for the parent page
                 if active and cloud and not revoked:
@@ -239,7 +241,7 @@ def run():
                     try:
                         if None not in apps.values():
                             db.mark_synced(day, pairing)
-                        if time.monotonic() - started_at > PROVEN_SECONDS:
+                        if limits_work and time.monotonic() - started_at > PROVEN_SECONDS:
                             updates.works()
                     except Exception:
                         logger.exception("Could not note what was sent")
@@ -258,7 +260,9 @@ def run():
                 except Exception:
                     logger.exception("Could not delete old app lists")
 
-            _write_status(trackers, db, today, cloud_ok_at)
+            # The installer and the updater take it as proof that this version works
+            if limits_work:
+                _write_status(trackers, db, today, cloud_ok_at)
             _write_tray_statuses(trackers, db, today, config.cloud.api_url if cloud else None,
                                  pairing if cloud and not revoked else None, newer_version)
 

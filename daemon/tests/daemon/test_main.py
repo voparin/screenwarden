@@ -440,3 +440,4 @@ def test_the_lock_comes_with_a_full_disk(tmp_path):
     ):
         daemon_main.run()
     assert lock.called
+    assert not (tmp_path / "status.json").exists()  # an update to such a version is taken back

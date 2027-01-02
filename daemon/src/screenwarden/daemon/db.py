@@ -18,6 +18,8 @@ class Database:
         self._lock = threading.Lock()
         # Use that could not be written, by user and day
         self._unsaved: dict[tuple[str, str], int] = {}
+        # Extra time that could not: user, when, seconds, reason
+        self._unsaved_grants: list[tuple[str, str, int, str | None]] = []
 
     def init_schema(self):
         self._conn.executescript("""
@@ -90,9 +92,16 @@ class Database:
         key = (user, day.isoformat())
         with self._lock:
             self._unsaved[key] = self._unsaved.get(key, 0) + seconds
-            self._save_usage()
+            self._save()
 
-    def _save_usage(self):
+    def save(self):
+        """Tries again what could not be written."""
+        with self._lock:
+            self._save()
+
+    def _save(self):
+        if not self._unsaved and not self._unsaved_grants:
+            return
         try:
             self._conn.executemany(
                 """INSERT INTO daily_usage (user, date, total_seconds)
@@ -101,10 +110,15 @@ class Database:
                    DO UPDATE SET total_seconds = total_seconds + excluded.total_seconds""",
                 [(*key, seconds) for key, seconds in self._unsaved.items()],
             )
+            self._conn.executemany(
+                "INSERT INTO time_grants (user, granted_at, extra_seconds, reason) VALUES (?, ?, ?, ?)",
+                self._unsaved_grants,
+            )
             self._conn.commit()
             self._unsaved.clear()
+            self._unsaved_grants.clear()
         except sqlite3.Error as e:
-            logger.error("Could not save the time used, counting on in memory: %s", e)
+            logger.error("Could not save the time used or given, keeping it in memory: %s", e)
             # Or a later commit would save it, and it would count twice
             self._conn.rollback()
 
@@ -177,11 +191,8 @@ class Database:
         reason: Optional[str],
     ):
         with self._lock:
-            self._conn.execute(
-                "INSERT INTO time_grants (user, granted_at, extra_seconds, reason) VALUES (?, ?, ?, ?)",
-                (user, granted_at.isoformat(), extra_seconds, reason),
-            )
-            self._conn.commit()
+            self._unsaved_grants.append((user, granted_at.isoformat(), extra_seconds, reason))
+            self._save()
 
     def get_pending_grants(self, user: str) -> list[dict]:
         with self._lock:
@@ -198,7 +209,9 @@ class Database:
                    WHERE user = ? AND date(granted_at) = ?""",
                 (user, day.isoformat()),
             ).fetchone()
-        return row["total"]
+            unsaved = sum(seconds for name, at, seconds, _ in self._unsaved_grants
+                          if name == user and at.startswith(day.isoformat()))
+        return row["total"] + unsaved
 
     def mark_grant_processed(self, grant_id: int):
         with self._lock:
@@ -219,7 +232,5 @@ class Database:
         return [dict(r) for r in rows]
 
     def close(self):
-        with self._lock:
-            if self._unsaved:
-                self._save_usage()
+        self.save()
         self._conn.close()

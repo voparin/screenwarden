@@ -132,3 +132,22 @@ def test_time_counts_on_while_the_disk_is_full(tmp_path):
     db = Database(path)
     assert (db.get_usage_today("alex", day), db.get_usage_today("bea", day)) == (90, 30)
     db.close()
+
+
+def test_extra_time_counts_while_the_disk_is_full(tmp_path):
+    path, now = str(tmp_path / "usage.db"), datetime(2027, 1, 2, 12)
+    db = Database(path)
+    db.init_schema()
+    db._conn.execute("PRAGMA query_only = 1")
+    db.add_time_grant("alex", now, 1800, None)
+    db.add_usage_seconds("alex", now.date(), 30)
+    assert db.get_granted_seconds("alex", now.date()) == 1800
+    assert db.get_granted_seconds("alex", date(2027, 1, 3)) == db.get_granted_seconds("bea", now.date()) == 0
+    db._conn.execute("PRAGMA query_only = 0")
+    db.save()
+    db.save()
+    db.close()
+    db = Database(path)
+    assert db.get_granted_seconds("alex", now.date()) == 1800
+    assert db.get_usage_today("alex", now.date()) == 30
+    db.close()
