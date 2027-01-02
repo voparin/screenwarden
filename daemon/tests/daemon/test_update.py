@@ -47,7 +47,7 @@ def test_each_request_is_tried_once(systemctl, files):
 
     updates.handle({"id": "a", "version": "0.10.0"})
     assert systemctl[-1] == ("start", "--no-block", "screenwarden-update.service")
-    assert updater.read(updater.REQUEST_FILE) == {"id": "a", "version": "0.10.0", "from": "0.5.0"}
+    assert updater.read(updater.REQUEST_FILE) == {"id": "a", "version": "0.10.0", "asked_by": "0.5.0"}
     assert str(files / "updater.py") in (files / "update.service").read_text()
     compile((files / "updater.py").read_text(), "updater.py", "exec")
 
@@ -83,6 +83,12 @@ def test_only_newer_releases_are_installed(systemctl, version):
     assert Updates().failed() == {"id": "a", "error": "not a newer version"}
 
 
+def test_gives_way_to_an_installer_that_just_started(systemctl, monkeypatch, files):
+    monkeypatch.setattr(update, "_systemctl", lambda *args: (files / "no-update").touch())
+    Updates().handle({"id": "a", "version": "0.6.0"})
+    assert not Updates().running() and updater.read(updater.RESULT_FILE) == {}
+
+
 def test_every_failed_start_is_reported(systemctl, monkeypatch, tmp_path):
     def broken(*args):
         raise FileNotFoundError("systemctl")
@@ -112,7 +118,7 @@ def venv(tmp_path, monkeypatch):
     (path / "bin/python").symlink_to("/usr/bin/python3")
     monkeypatch.setattr(updater, "VENV", path)
     monkeypatch.setattr(updater, "start", lambda: None)
-    fake = SimpleNamespace(path=path, opt=opt, pip_code=0)
+    fake = SimpleNamespace(path=path, opt=opt, pip_code=0, version="0.5.0")
 
     def pip(command, **kwargs):
         copy = path.with_name("screenwarden.new")
@@ -141,7 +147,8 @@ def venv(tmp_path, monkeypatch):
             raise updater.UpdateError("the new version did not start")
 
     monkeypatch.setattr(updater, "check", check)
-    updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0", "from": "0.5.0"})
+    monkeypatch.setattr(updater, "installed", lambda: fake.version)
+    updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0", "asked_by": "0.5.0"})
     return fake
 
 
@@ -155,6 +162,13 @@ def test_the_new_version_takes_the_place_of_the_old(venv):
     assert outcome() == {"id": "a", "error": None}
     assert venv.content() == f"#!{venv.path}/bin/python\nnew\n"
     updater.main()  # nothing to do
+
+
+def test_what_was_installed_by_hand_meanwhile_stays(venv):
+    venv.version = "0.5.1"
+    updater.main()
+    assert outcome() == {"id": "a", "error": None}
+    assert venv.content().endswith("old\n")
 
 
 def test_an_unreadable_request_is_dropped(venv):
@@ -202,7 +216,7 @@ def test_finishes_after_a_power_cut_at_any_point(venv, monkeypatch, good):
     while True:
         (venv.path / "bin/screenwarden").write_text(f"#!{venv.path}/bin/python\nold\n")
         updater.RESULT_FILE.unlink(missing_ok=True)
-        updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0", "from": "0.5.0"})
+        updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0", "asked_by": "0.5.0"})
         steps.left = at
         try:
             updater.main()

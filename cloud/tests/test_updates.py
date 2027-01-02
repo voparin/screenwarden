@@ -107,6 +107,15 @@ def test_an_error_goes_away_with_a_new_version(parent):
     assert parent.device()["update_error"] is None
 
 
+def test_no_error_if_the_version_got_there_by_hand(parent):
+    parent.sync()
+    parent.update()
+    failed = {"id": parent.sync()["update"]["id"], "error": "x"}
+    parent.sync({"platform": "linux", "version": "0.10.0"}, update_failed=failed)
+    device = parent.device()
+    assert (device["update"], device["update_error"]) == (None, None)
+
+
 def test_an_update_lasts_until_the_version_is_told(parent):
     parent.sync()
     parent.update()

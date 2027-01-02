@@ -71,11 +71,12 @@ def sync(
             device.update_error = None
         device.platform, device.version = body.client.platform, body.client.version
     if device.update_id:
-        failed = body.update_failed and body.update_failed.id == device.update_id
+        have = releases.parse(device.version)
+        reached = have and have >= releases.parse(device.update_version)
+        failed = not reached and body.update_failed and body.update_failed.id == device.update_id
         if failed:
             device.update_error = body.update_failed.error[:300]
-        have = releases.parse(device.version)
-        if failed or (have and have >= releases.parse(device.update_version)):
+        if failed or reached:
             device.update_id = device.update_version = device.update_requested_at = None
     send_update = device.update_id is not None
     if send_update and body.client:

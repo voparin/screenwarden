@@ -91,5 +91,7 @@ class Updates:
             request=updater.REQUEST_FILE, python=Path(sys.executable).resolve(), updater=UPDATER_COPY), 0o644)
         _systemctl("daemon-reload")
         _systemctl("enable", "--quiet", UNIT)
-        updater.write(updater.REQUEST_FILE, {"id": update_id, "version": target, "from": VERSION})
+        if HOLD_FILE.exists():
+            return  # the installer started meanwhile; the cloud asks again
+        updater.write(updater.REQUEST_FILE, {"id": update_id, "version": target, "asked_by": VERSION})
         _systemctl("start", "--no-block", UNIT)

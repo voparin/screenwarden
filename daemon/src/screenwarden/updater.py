@@ -80,6 +80,12 @@ def discard(path: Path):
         remove(beside("broken"))
 
 
+def installed() -> str:
+    code = "from importlib.metadata import version; print(version('screenwarden'))"
+    return subprocess.run([VENV / "bin/python", "-I", "-c", code], cwd="/", check=True, timeout=60,
+                          capture_output=True, text=True).stdout.strip()
+
+
 def prepare(version: str):
     """A copy of the environment with the new version in it."""
     new = beside("new")
@@ -149,6 +155,11 @@ def run(request: dict):
         request["phase"] = name
 
     if request.get("phase", "prepare") == "prepare":
+        # Asked here and not when the parent pressed the button: the installer may have run since
+        request["from"] = installed()
+        if request["from"] != request["asked_by"]:
+            print(f"{request['from']} was installed meanwhile", flush=True)
+            return
         try:
             for leftover in ("new", "old"):
                 discard(beside(leftover))
