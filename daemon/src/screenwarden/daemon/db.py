@@ -34,6 +34,13 @@ class Database:
                 reason TEXT,
                 processed INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS app_usage (
+                user TEXT NOT NULL,
+                date DATE NOT NULL,
+                name TEXT NOT NULL,
+                seconds INTEGER NOT NULL,
+                PRIMARY KEY (user, date, name)
+            );
         """)
         with self._lock:
             self._conn.commit()
@@ -78,6 +85,27 @@ class Database:
                 (user, day.isoformat()),
             ).fetchone()
         return row["total_seconds"] if row else 0
+
+    def add_app_seconds(self, user: str, day: date, names: set[str], seconds: int):
+        with self._lock:
+            self._conn.executemany(
+                """INSERT INTO app_usage (user, date, name, seconds) VALUES (?, ?, ?, ?)
+                   ON CONFLICT(user, date, name) DO UPDATE SET seconds = seconds + excluded.seconds""",
+                [(user, day.isoformat(), name, seconds) for name in names],
+            )
+            # As on the server
+            self._conn.execute("DELETE FROM app_usage WHERE date < ?", ((day - timedelta(days=30)).isoformat(),))
+            self._conn.commit()
+
+    def get_apps(self, user: str, day: date) -> list[dict]:
+        """The longest running first."""
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT name, seconds FROM app_usage WHERE user = ? AND date = ?
+                   ORDER BY seconds DESC, name LIMIT 100""",
+                (user, day.isoformat()),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def add_time_grant(
         self,

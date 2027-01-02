@@ -15,7 +15,7 @@ def test_init_schema_creates_tables(db):
     tables = {r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table'"
     ).fetchall()}
-    assert tables == {"sessions", "daily_usage", "time_grants"}
+    assert tables == {"sessions", "daily_usage", "time_grants", "app_usage"}
 
 
 def test_record_session_start(db):
@@ -76,3 +76,13 @@ def test_get_usage_last_30_days(db):
     assert len(rows) == 2
     assert rows[0]["date"] == "2026-08-27"
     assert rows[0]["total_seconds"] == 3600
+
+
+def test_apps_are_added_up_and_forgotten(db):
+    day = date(2027, 1, 2)
+    db.add_app_seconds("alex", day, {"Firefox", "Paint"}, 30)
+    db.add_app_seconds("alex", day, {"Firefox"}, 30)
+    db.add_app_seconds("bea", day, {"Chess"}, 30)
+    assert db.get_apps("alex", day) == [{"name": "Firefox", "seconds": 60}, {"name": "Paint", "seconds": 30}]
+    db.add_app_seconds("bea", date(2027, 2, 2), set(), 30)
+    assert db.get_apps("alex", day) == []

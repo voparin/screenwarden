@@ -35,6 +35,7 @@ class FakeCloud(BaseHTTPRequestHandler):
     update = None
     version = None
     failed = None
+    apps = []
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -52,6 +53,7 @@ class FakeCloud(BaseHTTPRequestHandler):
             FakeCloud.failed = body.get("update_failed")
             if FakeCloud.update:
                 reply["update"] = FakeCloud.update
+            FakeCloud.apps = body["users"][0].get("apps", [])
             FakeCloud.synced.append((self.headers["X-Device-Token"], body["users"][0]["username"]))
         self.send_response(status)
         self.end_headers()
@@ -143,6 +145,22 @@ def update_from_the_parent_page():
     sh("sudo rm /etc/pip.conf")
 
 
+def apps_of_the_child():
+    """A session and an app in it, started the way the desktop does."""
+    sh("printf '[Desktop Entry]\nName=Paint\nName[hu]=Rajzoló\n' | sudo tee /usr/share/applications/org.example.Paint.desktop")
+    sh("sudo systemd-run -q --unit=kid-session -p User=kid -p PAMName=login sleep infinity")
+    uid = sh("id -u kid").strip()
+    wait_for("the child's session", lambda: subprocess.run(
+        f"sudo test -S /run/user/{uid}/systemd/private", shell=True).returncode == 0, seconds=30)
+    sh("loginctl list-sessions --no-pager")
+    subprocess.Popen(f"sudo -u kid XDG_RUNTIME_DIR=/run/user/{uid} systemd-run --user --scope -q --slice=app.slice "
+                     "--unit=app-gnome-org.example.Paint-123.scope sleep infinity", shell=True)
+    wait_for("the app on the parent page", lambda: [a["name"] for a in FakeCloud.apps] == ["Rajzoló"], seconds=90)
+    assert "Rajzoló" in json.loads(sh("sudo -u kid cat /run/screenwarden/users/kid.json"))["apps"][0]["name"]
+    sh("sudo systemctl stop kid-session; sudo loginctl terminate-user kid", check=False)
+    sh("sudo rm /usr/share/applications/org.example.Paint.desktop")
+
+
 def uninstall():
     sh(f"cat {SCRIPT} | sudo bash -s -- --uninstall")
     assert sh(LEFTOVERS, check=False) == ""
@@ -179,6 +197,8 @@ def main():
     files = "/run/screenwarden/users/kid.json /run/screenwarden/users/admin/kid.json"
     assert sh(f"sudo stat -c '%U:%G %a' {files}").split("\n")[:2] == ["root:kid 640", "root:sudo 640"]
     assert subprocess.run(f"sudo -u kid cat {files.split()[1]}", shell=True, stderr=subprocess.DEVNULL).returncode != 0
+
+    apps_of_the_child()
 
     # Update keeps the settings
     config = sh(f"sudo cat {CONFIG}")

@@ -13,6 +13,7 @@ from pathlib import Path
 import uvicorn
 
 from screenwarden.api.app import create_app
+from screenwarden.daemon.apps import running_apps
 from screenwarden.daemon.cloud_sync import CloudSync, SyncResult
 from screenwarden.daemon.config import Config, UserConfig
 from screenwarden.daemon.db import Database
@@ -114,6 +115,7 @@ def run():
 
     running = True
     cloud_ok_at: float | None = None
+    cloud_reached_at: float | None = None
 
     def handle_signal(signum, frame):
         nonlocal running
@@ -143,6 +145,12 @@ def run():
 
                 if tracker.state != prev_state:
                     _handle_state_change(tracker.state, prev_state, enforcer, tracker)
+                # Kept only for the parent page
+                if active and cloud:
+                    try:
+                        db.add_app_seconds(username, today, running_apps(username), TICK_SECONDS)
+                    except Exception:
+                        logger.exception("Could not record the apps of %s", username)
 
             enforce_locks()
 
@@ -155,9 +163,12 @@ def run():
                         today=today,
                         version=updates.proven_version(),
                         update_failed=updates.failed(),
+                        apps={u: db.get_apps(u, today) for u in trackers},
                     )
                     if result.ok:
                         cloud_ok_at = time.time()
+                    if result.ok or result.revoked:
+                        cloud_reached_at = time.time()
                     if result.revoked:
                         # Back to the limits set on this computer
                         cloud_users.clear()
@@ -200,11 +211,11 @@ def run():
                         saved_cloud_users = dict(cloud_users)
                 refresh_states()
                 try:
-                    updates.handle(result.update)
+                    updates.handle_soon(result.update)
                 except Exception:
                     logger.exception("Could not update")
 
-            _write_status(trackers, db, today, cloud_ok_at)
+            _write_status(trackers, db, today, cloud_ok_at, cloud_reached_at)
             _write_tray_statuses(trackers, db, today, config.cloud.api_url if cloud else None)
 
         except Exception:
@@ -226,13 +237,16 @@ def run():
     logger.info("screenwarden daemon stopped")
 
 
-def _write_status(trackers: dict[str, Tracker], db: Database, today: date, cloud_ok_at: float | None):
+def _write_status(trackers: dict[str, Tracker], db: Database, today: date, cloud_ok_at: float | None,
+                  cloud_reached_at: float | None):
     """What the installer reads to tell whether everything works. Root only."""
     status = {
         "version": VERSION,
         "pid": os.getpid(),
         "updated_at": time.time(),
         "cloud_ok_at": cloud_ok_at,
+        # Also when it answered that this computer is disconnected
+        "cloud_reached_at": cloud_reached_at,
         "users": {
             username: {
                 "state": tracker.state.name,
@@ -322,7 +336,9 @@ def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date
             "until_lock_seconds": max(0, limit + tracker._config.grace_seconds - used),
         }
         try:
-            _write_json(for_child / f"{username}.json", status, _private_gid(username))
+            # Nobody is watched in secret
+            own = {**status, "apps": db.get_apps(username, today)[:5]} if parent_page else status
+            _write_json(for_child / f"{username}.json", own, _private_gid(username))
             _write_json(for_admins / f"{username}.json", {**status, "parent_page": parent_page}, _admin_gid())
         except (OSError, KeyError) as e:
             logger.warning("Could not write the tray status of %s: %s", username, e)

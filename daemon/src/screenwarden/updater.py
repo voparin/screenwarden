@@ -176,7 +176,7 @@ def check(version: str, server: str | None):
             elif status["updated_at"] != last["updated_at"]:
                 last, looped = status, True
                 deadline = time.monotonic() + START_TIMEOUT_SECONDS
-            if looped and (status.get("cloud_ok_at") or not server):
+            if looped and (status.get("cloud_ok_at") or status.get("cloud_reached_at") or not server):
                 return
         if looped:
             asked = time.monotonic()
@@ -210,6 +210,12 @@ def run(request: dict):
         if parse(request["from"]) >= parse(version):
             print(f"{request['from']} is installed already", flush=True)
             start()
+            try:
+                check(request["from"], request["server"])
+            except UpdateError as e:
+                print(f"Check failed: {e!r}", flush=True)
+                # There is nothing to go back to
+                raise UpdateError("the installed version does not work")
             return
         try:
             for leftover in ("new", "old"):
@@ -282,7 +288,14 @@ def handle_request():
             if not isinstance(e, UpdateError) and request.get("phase", "prepare") != "prepare":
                 sys.exit(1)  # half done: systemd tries again
             result["error"] = str(e) if isinstance(e, UpdateError) else type(e).__name__
-        write(RESULT_FILE, result)
+        # Only this is tried again, not the whole update
+        while True:
+            try:
+                write(RESULT_FILE, result)
+                break
+            except OSError as e:
+                print(f"Could not write {RESULT_FILE}: {e!r}", flush=True)
+                time.sleep(60)
     REQUEST_FILE.unlink()
 
 

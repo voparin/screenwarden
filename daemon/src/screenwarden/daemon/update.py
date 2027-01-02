@@ -1,8 +1,10 @@
 """Starts the update the parent asked for, and tells how it went. See updater.py."""
+import fcntl
 import logging
 import re
 import subprocess
 import sys
+import threading
 import time
 from importlib.metadata import version
 from pathlib import Path
@@ -44,9 +46,37 @@ def _systemctl(*args: str):
     subprocess.run(["systemctl", *args], check=True, capture_output=True, timeout=30)
 
 
+def installer_at_work() -> bool:
+    """It holds the lock too. Without that the file was left behind by one that was killed."""
+    if not HOLD_FILE.exists():
+        return False
+    try:
+        with open(updater.LOCK_FILE) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 class Updates:
     def __init__(self, server: str):
         self._server = server
+        self._thread: threading.Thread | None = None
+
+    def handle_soon(self, wanted: dict | None):
+        """In the background: a slow systemd must not hold up the lock screen."""
+        if not wanted or (self._thread and self._thread.is_alive()):
+            return
+        self._thread = threading.Thread(target=self._handle_safely, args=(wanted,), daemon=True)
+        self._thread.start()
+
+    def _handle_safely(self, wanted: dict):
+        try:
+            self.handle(wanted)
+        except Exception:
+            logger.exception("Could not update")
 
     def running(self) -> bool:
         return updater.REQUEST_FILE.exists()
@@ -64,7 +94,7 @@ class Updates:
         """Each request is tried once. The cloud repeats it until it hears how it went."""
         if not wanted or updater.read(updater.RESULT_FILE).get("id") == wanted["id"]:
             return
-        if HOLD_FILE.exists():
+        if installer_at_work():
             return
         if self.running():
             _systemctl("start", "--no-block", UNIT)  # changes nothing if it is at work
@@ -90,7 +120,7 @@ class Updates:
             request=updater.REQUEST_FILE, python=Path(sys.executable).resolve(), updater=UPDATER_COPY), 0o644)
         _systemctl("daemon-reload")
         _systemctl("enable", "--quiet", UNIT)
-        if HOLD_FILE.exists():
+        if installer_at_work():
             return  # the installer started meanwhile; the cloud asks again
         updater.write(updater.REQUEST_FILE, {"id": update_id, "version": target, "server": self._server, "asked_at": time.time()})
         try:

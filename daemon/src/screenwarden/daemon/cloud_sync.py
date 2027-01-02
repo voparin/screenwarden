@@ -25,7 +25,7 @@ class CloudSync:
         self._device_token = device_token
 
     def sync(self, users: dict[str, int], today: date, version: str | None = None,
-             update_failed: dict | None = None) -> SyncResult:
+             update_failed: dict | None = None, apps: dict[str, list] | None = None) -> SyncResult:
         payload = {
             "users": [
                 {
@@ -37,6 +37,10 @@ class CloudSync:
                 for username, total_seconds in users.items()
             ]
         }
+        for user in payload["users"]:
+            # Without any, this may be a desktop that does not tell
+            if apps and apps.get(user["username"]):
+                user["apps"] = apps[user["username"]]
         if version:
             payload["client"] = {"platform": "linux", "version": version}
         if update_failed:

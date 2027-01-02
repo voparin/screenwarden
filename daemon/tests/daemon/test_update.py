@@ -1,4 +1,7 @@
+import contextlib
+import fcntl
 import json
+import threading
 import time
 from http.client import BadStatusLine
 from types import SimpleNamespace
@@ -36,6 +39,14 @@ def systemctl(tmp_path, monkeypatch):
     return commands
 
 
+@contextlib.contextmanager
+def installer():
+    update.HOLD_FILE.touch()
+    with open(updater.LOCK_FILE, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def finish(error=None):
     request = updater.read(updater.REQUEST_FILE)
     updater.write(updater.RESULT_FILE, {"id": request["id"], "error": error})
@@ -70,10 +81,10 @@ def test_each_request_is_tried_once(systemctl, files):
     assert updates.proven_version() == "0.5.0"
     updates.handle({"id": "a", "version": "0.10.0"})
     assert systemctl == []
-    (files / "no-update").touch()  # the installer is at work
-    updates.handle({"id": "b", "version": "0.10.0"})
-    assert systemctl == [] and not updates.running()
-    (files / "no-update").unlink()
+    with installer():
+        updates.handle({"id": "b", "version": "0.10.0"})
+        assert systemctl == [] and not updates.running()
+    # It was killed, so its file is still there
     updates.handle({"id": "b", "version": "0.10.0"})
     assert systemctl == started
     finish()
@@ -98,9 +109,24 @@ def test_an_unsure_start_is_not_a_failure(systemctl, monkeypatch):
 
 
 def test_gives_way_to_an_installer_that_just_started(systemctl, monkeypatch, files):
-    monkeypatch.setattr(update, "_systemctl", lambda *args: (files / "no-update").touch())
-    Updates("http://s").handle({"id": "a", "version": "0.6.0"})
-    assert not Updates("http://s").running() and updater.read(updater.RESULT_FILE) == {}
+    with contextlib.ExitStack() as stack:
+        monkeypatch.setattr(update, "_systemctl",
+                            lambda *args: update.HOLD_FILE.exists() or stack.enter_context(installer()))
+        Updates("http://s").handle({"id": "a", "version": "0.6.0"})
+        assert not Updates("http://s").running() and updater.read(updater.RESULT_FILE) == {}
+
+
+def test_a_slow_start_holds_nobody_up(systemctl, monkeypatch):
+    go_on = threading.Event()
+    calls = []
+    monkeypatch.setattr(update, "_systemctl", lambda *args: calls.append(args) or go_on.wait(20))
+    updates = Updates("http://s")
+    for _ in range(3):
+        updates.handle_soon({"id": "a", "version": "0.6.0"})
+    assert len(calls) <= 1 and not updates.running()
+    go_on.set()
+    updates._thread.join(20)
+    assert updates.running() and len(calls) == 3
 
 
 def test_every_failed_start_is_reported(systemctl, monkeypatch, tmp_path):
@@ -179,13 +205,37 @@ def test_the_new_version_takes_the_place_of_the_old(venv):
     updater.main()  # nothing to do
 
 
-def test_what_is_installed_already_is_only_started(venv, monkeypatch):
+@pytest.mark.parametrize("error", [None, "the new version did not start"])
+def test_what_is_installed_already_is_only_started(venv, monkeypatch, error):
     started = []
+
+    def check(version, server):
+        assert (version, server) == ("0.7.0", "http://s") and started
+        if error:
+            raise updater.UpdateError(error)
+
+    monkeypatch.setattr(updater, "check", check)
     monkeypatch.setattr(updater, "start", lambda: started.append(1))
     venv.version = "0.7.0"
     updater.main()
-    assert outcome() == {"id": "a", "error": None}
-    assert venv.content().endswith("old\n") and started
+    assert outcome() == {"id": "a", "error": error and "the installed version does not work"}
+    assert venv.content().endswith("old\n")
+
+
+def test_only_the_result_is_written_again_while_the_disk_is_full(venv, monkeypatch):
+    real, tries = updater.write, []
+
+    def write(path, data):
+        if path == updater.RESULT_FILE:
+            tries.append(path)
+            if len(tries) < 4:
+                raise OSError(28, "No space left on device")
+        real(path, data)
+
+    monkeypatch.setattr(updater, "write", write)
+    monkeypatch.setattr(updater.time, "sleep", lambda seconds: None)
+    updater.main()
+    assert outcome()["error"] is None and len(tries) == 4
 
 
 def test_an_unreadable_request_is_dropped(venv):

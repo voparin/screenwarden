@@ -32,8 +32,11 @@ def test_sync_sends_correct_payload():
         return make_response({"commands": [], "config": {}})
 
     with patch("screenwarden.daemon.cloud_sync.urllib.request.urlopen", fake_urlopen):
-        cs.sync(users={"jakob": 3600}, today=date(2026, 8, 29))
+        cs.sync(users={"jakob": 3600, "bea": 0}, today=date(2026, 8, 29),
+                apps={"jakob": [{"name": "Firefox", "seconds": 60}], "bea": []})
 
+    assert captured["body"]["users"][0]["apps"] == [{"name": "Firefox", "seconds": 60}]
+    assert "apps" not in captured["body"]["users"].pop()
     assert captured["url"] == f"{API_URL}/sync"
     assert captured["method"] == "POST"
     assert captured["token"] == TOKEN

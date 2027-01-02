@@ -245,3 +245,42 @@ def test_a_shared_group_never_gets_to_read(monkeypatch, group, gid):
     monkeypatch.setattr(daemon_main.pwd, "getpwnam", lambda name: type("U", (), {"pw_gid": 100}))
     monkeypatch.setattr(daemon_main.grp, "getgrgid", lambda _: type("G", (), {"gr_name": group}))
     assert daemon_main._private_gid("alex") == gid
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_apps_go_to_the_cloud_and_never_stop_the_limit(tmp_path, tray_dir, broken):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "cloud: {device_token: token}\n"
+        "users: {jakob: {daily_limit_minutes: 1, warning_minutes: 0, grace_minutes: 0}}\n"
+    )
+    sent, locks = [], []
+
+    def sync(self, apps, **kwargs):
+        sent.append(apps["jakob"])
+        return SyncResult(ok=not broken, revoked=broken)
+
+    with (
+        patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
+        patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
+        patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+        patch.object(daemon_main.uvicorn, "run"),
+        patch.object(daemon_main.signal, "signal"),
+        patch.object(daemon_main, "_private_gid", return_value=-1),
+        patch.object(daemon_main, "_admin_gid", return_value=-1),
+        patch.object(daemon_main, "running_apps",
+                     side_effect=RuntimeError if broken else None, return_value={"Firefox"}),
+        FakeTime(end=60).patch(),
+        patch.object(daemon_main.SessionDetector, "is_active", return_value=True),
+        patch.object(daemon_main.Enforcer, "send_desktop_notification"),
+        patch.object(daemon_main.Enforcer, "enforce_lock", lambda self, detector: locks.append(1)),
+        patch.object(daemon_main.CloudSync, "sync", sync),
+        pytest.raises(StopLoop),
+    ):
+        daemon_main.run()
+    assert locks
+    assert sent == ([[], []] if broken else [[{"name": "Firefox", "seconds": s}] for s in (30, 60)])
+    status = json.loads((tmp_path / "status.json").read_text())
+    assert status["cloud_reached_at"] and bool(status["cloud_ok_at"]) != broken
+    assert json.loads((tray_dir / "jakob.json").read_text())["apps"] == sent[-1]
+    assert "apps" not in json.loads((tray_dir / "admin" / "jakob.json").read_text())
