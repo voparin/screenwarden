@@ -148,7 +148,7 @@ def update_from_the_parent_page():
 def apps_of_the_child():
     """A session and an app in it, started the way the desktop does."""
     sh("printf '[Desktop Entry]\nName=Paint\nName[hu]=Rajzoló\n' | sudo tee /usr/share/applications/org.example.Paint.desktop")
-    sh("sudo systemd-run -q --unit=kid-session -p User=kid -p PAMName=login sleep infinity")
+    sh("sudo systemd-run -q --unit=kid-session -p User=kid -p PAMName=login -E XDG_SESSION_CLASS=user sleep infinity")
     uid = sh("id -u kid").strip()
     wait_for("the child's session", lambda: subprocess.run(
         f"sudo test -S /run/user/{uid}/systemd/private", shell=True).returncode == 0, seconds=30)
