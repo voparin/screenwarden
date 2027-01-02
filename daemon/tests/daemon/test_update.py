@@ -1,4 +1,5 @@
 import json
+from http.client import BadStatusLine
 from types import SimpleNamespace
 
 import pytest
@@ -275,12 +276,13 @@ def test_a_disk_that_fills_up_later_does_not_stop_it(venv, monkeypatch, good):
     assert venv.content().endswith("new\n" if good else "old\n")
 
 
-@pytest.mark.parametrize("answer, healthy", [(401, True), (500, False), (503, False), (429, False), (200, False), (None, False)])
+@pytest.mark.parametrize("answer, healthy", [(401, True), (500, False), (503, False), (429, False), (200, False),
+                                             (OSError("no network"), False), (BadStatusLine("x"), False)])
 def test_only_a_server_that_can_sync_counts(monkeypatch, answer, healthy):
     def urlopen(request, timeout):
-        assert request.full_url == "http://s/sync"
-        if answer is None:
-            raise OSError("no network")
+        assert request.full_url == "http://s/sync" and timeout == 5
+        if isinstance(answer, Exception):
+            raise answer
         if answer != 200:
             raise updater.urllib.error.HTTPError(request.full_url, answer, "", {}, None)
         return SimpleNamespace(close=lambda: None)

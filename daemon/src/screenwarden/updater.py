@@ -140,11 +140,12 @@ def answers(server: str) -> bool:
         f"{server.rstrip('/')}/sync", data=b'{"users": []}', method="POST",
         headers={"Content-Type": "application/json", "X-Device-Token": "none"})
     try:
-        urllib.request.urlopen(request, timeout=60).close()
+        # Not more patient than the daemon, or a slow network would count against it
+        urllib.request.urlopen(request, timeout=5).close()
     except urllib.error.HTTPError as e:
         return e.code == 401
-    except (OSError, ValueError):
-        pass
+    except Exception as e:  # also whatever a router answers in the server's place
+        print(f"No answer from the server: {e!r}", flush=True)
     return False
 
 
