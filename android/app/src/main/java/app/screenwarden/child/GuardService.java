@@ -27,6 +27,9 @@ import org.json.JSONObject;
 
 import java.text.DateFormat;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -35,6 +38,7 @@ public class GuardService extends Service {
     private static final String TAG = "ScreenWarden";
     private static final int STATUS_ID = 1;
     private static final int ALERT_ID = 2;
+    private static final int UPDATE_ID = 3;
     private static final long TICK_MS = 1000;
     private static final long SYNC_MS = 30_000;
     private static final long SAVE_SECONDS = 10;
@@ -63,6 +67,7 @@ public class GuardService extends Service {
     private long lastSync;
     private long blindDialUntil;
     private boolean syncing;
+    private boolean checkingUpdate;
     private Policy.State state;
     private String statusText = "";
 
@@ -193,6 +198,30 @@ public class GuardService extends Service {
         if (interactive && !syncing && store.token() != null && (lastSync == 0 || now - lastSync >= SYNC_MS)) {
             sync(now);
         }
+        if (interactive && !checkingUpdate && Updater.due()) checkUpdate();
+    }
+
+    private void checkUpdate() {
+        checkingUpdate = true;
+        // Not on the network thread: a slow download must not hold up extra time
+        new Thread(() -> {
+            try {
+                Updater.check(this);
+            } catch (Exception e) {
+                Log.w(TAG, "Update check failed: " + e);
+            }
+            main.post(() -> {
+                checkingUpdate = false;
+                if (Updater.ready == null) {
+                    notifications.cancel(UPDATE_ID);
+                    return;
+                }
+                Notification n = notification("status", "Új verzió érhető el (" + Updater.ready
+                        + "). Koppints ide a telepítéshez.", false);
+                n.flags = n.flags & ~Notification.FLAG_ONGOING_EVENT | Notification.FLAG_AUTO_CANCEL;
+                notifications.notify(UPDATE_ID, n);
+            });
+        }).start();
     }
 
     private void lock(long now) {
@@ -255,12 +284,13 @@ public class GuardService extends Service {
         String old = store.unsyncedDayBefore(day);
         String sentDay = old != null ? old : day;
         long seconds = store.used(sentDay);
+        Map<String, Long> acks = store.acks();
         network.execute(() -> {
             JSONObject reply = null;
             boolean revoked = false;
             String problem = "Most nem érem el a szervert, hamarosan újra próbálom.";
             try {
-                reply = Api.sync(token, child, sentDay, seconds);
+                reply = Api.sync(token, child, sentDay, seconds, acks);
             } catch (Api.HttpError e) {
                 revoked = e.code == 401;
                 problem = e.code == 429 ? "Túl sok frissítés egymás után, várj egy percet."
@@ -280,6 +310,7 @@ public class GuardService extends Service {
                 if (current) syncStatus = disconnected || result != null ? "" : failure;
                 if (result == null) return;
                 store.markSynced(sentDay, seconds);
+                store.confirmed(acks.keySet());
                 try {
                     apply(result, child);
                     if (current) syncStatus = "Frissítve: " + DateFormat.getTimeInstance().format(new Date());
@@ -294,14 +325,21 @@ public class GuardService extends Service {
     private void apply(JSONObject reply, String child) throws JSONException {
         JSONArray commands = reply.getJSONArray("commands");
         long granted = 0;
+        Set<String> done = store.acks().keySet();
+        Set<String> ids = new HashSet<>();
         for (int i = 0; i < commands.length(); i++) {
             JSONObject command = commands.getJSONObject(i);
+            String id = command.getString("id");
+            if (done.contains(id) || !ids.add(id)) continue;
             if ("grant".equals(command.getString("type"))) {
                 granted += command.getJSONObject("payload").getLong("extra_seconds");
             }
         }
+        if (!ids.isEmpty()) {
+            store.addExtra(Clock.today(), granted, ids);
+            lastSync = 0; // Confirm it at once
+        }
         if (granted > 0) {
-            store.addExtra(Clock.today(), granted);
             Toast.makeText(this, "Kaptál még " + Policy.minutes(granted) + " időt.", Toast.LENGTH_LONG).show();
         }
         JSONObject config = reply.getJSONObject("config").optJSONObject(child);

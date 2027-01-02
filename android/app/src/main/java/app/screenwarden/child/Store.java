@@ -3,6 +3,14 @@ package app.screenwarden.child;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.Set;
+
 /** Everything the app remembers. Written from the main thread only. */
 final class Store {
     private static final int KEPT_DAYS = 14;
@@ -40,8 +48,34 @@ final class Store {
 
     long extra(String day) { return prefs.getLong("extra_" + day, 0); }
 
-    void addExtra(String day, long seconds) {
-        prefs.edit().putLong("extra_" + day, extra(day) + seconds).commit();
+    /** Both in one step, so that a grant is never kept without its id or the other way round. */
+    void addExtra(String day, long seconds, Set<String> ids) {
+        Map<String, Long> all = acks();
+        for (String id : ids) all.put(id, Clock.now() / 1000);
+        prefs.edit().putLong("extra_" + day, extra(day) + seconds)
+                .putString("acks", new JSONObject(all).toString()).commit();
+    }
+
+    /** Commands carried out, which the server does not know yet, with their Unix times. */
+    Map<String, Long> acks() {
+        Map<String, Long> acks = new HashMap<>();
+        try {
+            JSONObject kept = new JSONObject(prefs.getString("acks", "{}"));
+            for (Iterator<String> ids = kept.keys(); ids.hasNext(); ) {
+                String id = ids.next();
+                acks.put(id, kept.getLong(id));
+            }
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+        return acks;
+    }
+
+    void confirmed(Set<String> ids) {
+        if (ids.isEmpty()) return;
+        Map<String, Long> left = acks();
+        left.keySet().removeAll(ids);
+        prefs.edit().putString("acks", new JSONObject(left).toString()).commit();
     }
 
     void markSynced(String day, long seconds) {

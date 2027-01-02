@@ -19,6 +19,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.Locale;
+import java.util.Objects;
 
 /** Setup for the parent, then today's numbers for the child. Has no way to switch off. */
 public class MainActivity extends Activity {
@@ -32,12 +33,13 @@ public class MainActivity extends Activity {
     private TextView used;
     private TextView left;
     private TextView synced;
+    private String offered;
 
     private final Runnable refresh = new Runnable() {
         @Override
         public void run() {
             // The parent disconnected the phone while this was open
-            if (used != null && store.token() == null) render();
+            if (used != null && (store.token() == null || !Objects.equals(offered, Updater.ready))) render();
             if (used != null) showToday();
             main.postDelayed(this, 1000);
         }
@@ -92,6 +94,8 @@ public class MainActivity extends Activity {
         name = null;
         code = null;
         used = null;
+        offered = Updater.ready;
+        if (offered != null) renderUpdate();
         boolean admin = ((DevicePolicyManager) getSystemService(DEVICE_POLICY_SERVICE))
                 .isAdminActive(AdminReceiver.name(this));
         boolean ready = Settings.canDrawOverlays(this) && Foreground.allowed(this) && admin;
@@ -109,6 +113,27 @@ public class MainActivity extends Activity {
         }
         if (store.token() == null) renderPairing();
         else renderToday();
+        text("Verzió: " + Updater.installed(this).versionName, 12);
+    }
+
+    private void renderUpdate() {
+        Button install = new Button(this);
+        install.setAllCaps(false);
+        install.setText("Új verzió telepítése (" + offered + ")");
+        install.setOnClickListener(v -> {
+            install.setEnabled(false);
+            main.postDelayed(() -> install.setEnabled(true), 5000);
+            new Thread(() -> {
+                try {
+                    Updater.install(getApplicationContext());
+                } catch (Exception e) {
+                    // The phone may have cleared the downloaded file, so fetch it again
+                    Updater.checkSoon();
+                    main.post(() -> toast("Nem sikerült elindítani a telepítést. Próbáld újra egy perc múlva."));
+                }
+            }).start();
+        });
+        box.addView(install);
     }
 
     private void renderPairing() {
@@ -167,6 +192,7 @@ public class MainActivity extends Activity {
         now.setText("Frissítés");
         now.setOnClickListener(v -> {
             GuardService.syncStatus = "Frissítés…";
+            Updater.checkSoon();
             GuardService.start(this);
             showToday();
             // The server takes only so many requests a minute

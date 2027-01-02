@@ -1,5 +1,5 @@
 from datetime import datetime, timezone, date as date_type
-from typing import List
+from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -17,8 +17,16 @@ class UserSyncEntry(BaseModel):
     last_sync_at: str
 
 
+class Ack(BaseModel):
+    id: str
+    applied_at: float  # Unix time; decides which day the extra time belongs to
+
+
 class SyncRequest(BaseModel):
     users: List[UserSyncEntry]
+    # The commands the device has carried out. A device that sends this list, even
+    # an empty one, gets each command until it confirms it, so a lost reply loses nothing.
+    acks: Optional[List[Ack]] = None
 
 
 def get_device_from_token(
@@ -43,6 +51,18 @@ def sync(
 ):
     commands_out = []
     config_out = {}
+
+    if body.acks:
+        applied = {ack.id: ack.applied_at for ack in body.acks}
+        confirmed = db.query(Command).join(ChildUser).filter(
+            ChildUser.device_id == device.id, Command.id.in_(applied), Command.picked_up_at.is_(None))
+        now = datetime.now(timezone.utc)
+        for cmd in confirmed:
+            # The database holds naive UTC timestamps
+            created = cmd.created_at.replace(tzinfo=timezone.utc)
+            at = min(max(applied[cmd.id], created.timestamp()), now.timestamp())
+            cmd.picked_up_at = datetime.fromtimestamp(at, timezone.utc)
+        db.flush()
 
     for entry in body.users:
         user = db.query(ChildUser).filter_by(device_id=device.id, username=entry.username).first()
@@ -89,7 +109,8 @@ def sync(
                 "type": cmd.type,
                 "payload": cmd.payload,
             })
-            cmd.picked_up_at = datetime.now(timezone.utc)
+            if body.acks is None:
+                cmd.picked_up_at = datetime.now(timezone.utc)
 
         # Collect config
         cfg = db.query(ConfigMirror).filter_by(user_id=user.id).first()

@@ -17,6 +17,7 @@ import androidx.test.uiautomator.UiDevice;
 import androidx.test.uiautomator.UiObject2;
 import androidx.test.uiautomator.Until;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -106,7 +107,11 @@ public class FlowTest {
             assertTrue("Extra time did not unlock", device.wait(Until.gone(By.text(LOCK_TITLE)), 45_000));
             Store store = new Store(context);
             assertEquals(600, store.extra(Clock.today()));
-            assertTrue(server.lastTotal >= 55 && server.lastTotal <= 75);
+            assertTrue("Counted " + server.lastTotal, server.lastTotal >= 55 && server.lastTotal <= 75);
+            // The first confirmation gets an error, so it has to be sent again
+            for (int i = 0; i < 450 && !(server.confirmed && store.acks().isEmpty()); i++) Thread.sleep(100);
+            assertTrue("The grant was not confirmed", server.confirmed && store.acks().isEmpty());
+            assertEquals(600, store.extra(Clock.today()));
         } finally {
             Api.baseUrl = live;
             context.stopService(new Intent(context, GuardService.class));
@@ -120,7 +125,7 @@ public class FlowTest {
         return found;
     }
 
-    private void screenshot(String name) throws Exception {
+    static void screenshot(String name) throws Exception {
         try (ParcelFileDescriptor out = InstrumentationRegistry.getInstrumentation().getUiAutomation()
                 .executeShellCommand("screencap -p /data/local/tmp/" + name + ".png")) {
             new ParcelFileDescriptor.AutoCloseInputStream(out).read();
@@ -128,12 +133,15 @@ public class FlowTest {
     }
 
     /** Answers like the cloud backend: one minute of limit, no grace. */
-    private static final class FakeServer implements AutoCloseable {
+    static final class FakeServer implements AutoCloseable {
         final ServerSocket socket = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"));
         volatile JSONObject registered;
         volatile long grantSeconds;
         volatile long lastTotal;
         volatile int syncs;
+        volatile byte[] apk;
+        volatile boolean confirmed;
+        private boolean refusedOnce;
 
         FakeServer() throws Exception {
             new Thread(() -> {
@@ -156,6 +164,15 @@ public class FlowTest {
             for (String h; !(h = in.readLine()).isEmpty(); ) {
                 if (h.toLowerCase().startsWith("content-length:")) length = Integer.parseInt(h.substring(15).trim());
             }
+            if (path.equals("/app")) {
+                byte[] file = apk;
+                if (file == null) return;
+                s.getOutputStream().write(("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
+                        + file.length + "\r\n\r\n").getBytes("UTF-8"));
+                s.getOutputStream().write(file);
+                s.getOutputStream().flush();
+                return;
+            }
             char[] body = new char[length];
             for (int n = 0; n < length; ) n += in.read(body, n, length - n);
             JSONObject json = new JSONObject(new String(body));
@@ -166,9 +183,20 @@ public class FlowTest {
             } else {
                 syncs++;
                 lastTotal = json.getJSONArray("users").getJSONObject(0).getLong("total_seconds");
+                JSONArray acks = json.getJSONArray("acks");
+                if (acks.length() == 1 && acks.getJSONObject(0).getString("id").equals("1")
+                        && Math.abs(acks.getJSONObject(0).getLong("applied_at") - System.currentTimeMillis() / 1000) < 120) {
+                    if (!refusedOnce) {
+                        refusedOnce = true;
+                        s.getOutputStream().write("HTTP/1.1 500 Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                                .getBytes("UTF-8"));
+                        return;
+                    }
+                    confirmed = true;
+                    grantSeconds = 0;
+                }
                 String commands = grantSeconds == 0 ? "" : "{\"id\":\"1\",\"username\":\"Teszt\",\"type\":\"grant\","
                         + "\"payload\":{\"extra_seconds\":" + grantSeconds + ",\"reason\":null}}";
-                grantSeconds = 0;
                 reply = "{\"commands\":[" + commands + "],\"config\":{\"Teszt\":{\"daily_limit_minutes\":1,"
                         + "\"warning_minutes\":0,\"grace_minutes\":0}}}";
             }
