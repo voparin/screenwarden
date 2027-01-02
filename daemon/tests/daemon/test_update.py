@@ -2,6 +2,7 @@ import contextlib
 import fcntl
 import json
 import os
+import subprocess
 import threading
 import time
 from http.client import BadStatusLine
@@ -464,3 +465,19 @@ def test_the_warning_ends_once_the_version_works():
         updater.write(updater.RESULT_FILE, {"id": "a", "error": error})
         updates.works()
         assert updater.read(updater.RESULT_FILE) == {"id": "a", "error": left}
+
+
+@pytest.mark.parametrize("code, restarted", [(0, False), (1, True)])
+def test_the_service_restarts_even_if_the_installation_fails(tmp_path, monkeypatch, code, restarted):
+    monkeypatch.undo()
+    monkeypatch.setattr(updater, "VENV", tmp_path)
+    done = []
+
+    def run(command, check=False, **_):
+        done.append(command[0])
+        if check and code:
+            raise subprocess.CalledProcessError(code, command)
+
+    monkeypatch.setattr(updater.subprocess, "run", run)
+    updater.start()
+    assert ("systemctl" in done) == restarted

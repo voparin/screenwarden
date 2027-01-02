@@ -141,9 +141,15 @@ def replace_with(replacement: Path, aside: Path):
 def start():
     """Renews the service and the tray icon, and restarts both."""
     try:
-        subprocess.run([VENV / "bin/screenwarden", "install"], cwd="/", stdin=subprocess.DEVNULL, timeout=300)
-    except (OSError, subprocess.TimeoutExpired) as e:
+        subprocess.run([VENV / "bin/screenwarden", "install"], cwd="/", stdin=subprocess.DEVNULL, timeout=300,
+                       check=True)
+    except (OSError, subprocess.SubprocessError) as e:
         print(f"screenwarden install: {e}", flush=True)
+        # It writes files first, which a full disk prevents
+        try:
+            subprocess.run(["systemctl", "restart", "screenwarden"], timeout=120)
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"systemctl restart: {e}", flush=True)
 
 
 def refuses(server: str, token: str = NO_TOKEN) -> bool:
