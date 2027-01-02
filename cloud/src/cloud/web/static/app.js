@@ -40,9 +40,9 @@ class ApiError extends Error {
 
 // The free server sleeps when idle and needs up to a minute to answer again.
 let slowRequests = 0;
-async function send(path, options) {
+async function send(path, options, quiet = false) {
   let slow = false;
-  const slowTimer = setTimeout(() => {
+  const slowTimer = quiet ? null : setTimeout(() => {
     slow = true;
     slowRequests += 1;
     $("#waking").hidden = false;
@@ -76,11 +76,11 @@ function refreshSession() {
   return refreshing;
 }
 
-async function api(method, path, body) {
+async function api(method, path, body, quiet) {
   const attempt = () => {
     const options = jsonBody(method, body);
     options.headers.Authorization = `Bearer ${session.access}`;
-    return send(path, options);
+    return send(path, options, quiet);
   };
   let response = await attempt();
   if (response.status === 401 && session.refresh && await refreshSession()) response = await attempt();
@@ -254,10 +254,12 @@ async function loadNintendo() {
   const token = session.refresh;
   let answer;
   try {
-    answer = await api("GET", `/nintendo?tz=${encodeURIComponent(TIME_ZONE)}`);
+    // Quiet: it is Nintendo that is slow, not our server waking up
+    answer = await api("GET", `/nintendo?tz=${encodeURIComponent(TIME_ZONE)}`, undefined, true);
   } catch (error) {
     if (!(error instanceof ApiError)) console.error(error);
-    return; // what is shown stays, and the next round tries again
+    if (nintendo || error.status === 401) return; // what is shown stays, and the next round tries again
+    answer = { failed: true };
   }
   if (token !== session.refresh || !home) return;
   nintendo = answer;
@@ -295,7 +297,7 @@ function renderHome(kids, devices) {
     blocks.push(el("section", { className: "kid" },
       el("h2", { textContent: "Még nincs gyerekhez rendelve" }), ...unassigned));
   }
-  if (children.length && nintendo && (nintendo.connected || nintendo.available)) blocks.push(nintendoBlock());
+  if (children.length && nintendo && (nintendo.connected || nintendo.available || nintendo.failed)) blocks.push(nintendoBlock());
   $("#devices").replaceChildren(...blocks);
 }
 
@@ -449,6 +451,14 @@ const NINTENDO_ERRORS = {
   "link refused": "A Nintendo nem fogadta el a linket, lehet, hogy már lejárt. Zárd be ezt az ablakot, és kezdd újra.",
 };
 
+// While connecting nothing is tried again by itself
+const CONNECT_ERRORS = {
+  ...NINTENDO_ERRORS,
+  "too many requests": "A Nintendo most túl soknak találja a kéréseket. Várj egy órát, és kezdd újra.",
+  unreachable: "A Nintendo most nem érhető el. Próbáld újra egy kicsit később.",
+  unexpected: "A Nintendo olyan választ adott, amit nem értünk. Zárd be ezt az ablakot, és kezdd újra.",
+};
+
 const minutes = (count) => duration(count * 60);
 const clock = (count) => `${Math.floor(count / 60) % 24}:${String(count % 60).padStart(2, "0")}`;
 
@@ -494,6 +504,10 @@ function nintendoBlock() {
   const block = el("section", { className: "kid" }, el("div", { className: "kid-head" },
     el("h2", { textContent: "Nintendo" }),
     nintendo.connected ? button("Leválasztás", openNintendoDisconnect, "link", "Nintendo") : null));
+  if (nintendo.failed) {
+    block.append(el("p", { className: "notice", textContent: "A Nintendo adatait most nem sikerült betölteni. Egy perc múlva újra próbáljuk." }));
+    return block;
+  }
   if (!nintendo.connected) {
     block.append(
       el("p", { className: "muted", textContent: "Ha a Switchen be van állítva a szülői felügyelet, itt is láthatod, ki mennyit játszott." }),
@@ -505,6 +519,8 @@ function nintendoBlock() {
       el("p", { className: "warning", textContent: NINTENDO_ERRORS[nintendo.error] ?? GENERIC_ERROR }),
       ["expired", "refused"].includes(nintendo.error) && nintendo.available
         ? button("Összekötés újra", openNintendo) : null));
+  } else if (nintendo.available && nintendo.consoles.some((console) => console.error === "refused")) {
+    block.append(el("div", { className: "actions" }, button("Összekötés újra", openNintendo)));
   } else if (nintendo.pending) {
     block.append(el("p", { className: "muted", textContent: "Még várjuk az adatokat a Nintendótól, ez eltarthat pár percig…" }));
   } else if (!nintendo.consoles.length) {
@@ -553,10 +569,12 @@ onSubmit($("#nintendo-dialog form"), async ({ link }) => {
     await api("POST", "/nintendo", { login: nintendoLogin.login, link });
   } catch (error) {
     if (error.status === 429) throw new ApiError(429, "Túl sok próbálkozás. Várj egy percet.");
-    throw NINTENDO_ERRORS[error.detail] ? new ApiError(error.status, NINTENDO_ERRORS[error.detail]) : error;
+    throw CONNECT_ERRORS[error.detail] ? new ApiError(error.status, CONNECT_ERRORS[error.detail]) : error;
   }
   $("#nintendo-dialog form").reset();
   $("#nintendo-dialog").close();
+  nintendo = { available: true, connected: true, pending: true, error: null, consoles: [] };
+  if (home) renderHome(...home);
   loadDevices();
 });
 

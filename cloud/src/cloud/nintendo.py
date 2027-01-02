@@ -36,6 +36,8 @@ LOGIN_SECONDS = 3600
 TIMEOUT_SECONDS = 10
 MAX_ANSWER = 5_000_000
 MAX_CONSOLES = 5
+# No further console is asked after this, as the page waits 90 seconds
+READ_SECONDS = 40
 # What is kept of a console that cannot be read any more, as in db/retention.py
 KEEP_SECONDS = 30 * 24 * 3600
 NOTHING_READ = {"read_at": None, "updated_at": None, "players": {}, "days": {}, "week": None, "stops": False, "extra": None}
@@ -178,7 +180,13 @@ def _rows(data, *keys) -> list[dict]:
 
 
 def _minutes(value) -> int | None:
-    return max(0, int(value)) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    return max(0, int(value)) if isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < 1e15 else None
+
+
+def _timestamp(value) -> int | None:
+    """In seconds, and not from a future that would say the data is always fresh."""
+    value = _minutes(value)
+    return value if value is not None and value < time.time() + 86400 else None
 
 
 def _text(value, otherwise: str) -> str:
@@ -195,6 +203,7 @@ def read_consoles(token: str, zone: str, before: list[dict] | None = None) -> li
 
     One console that cannot be read does not hide the others: it has an error, and its data from before.
     """
+    deadline = time.monotonic() + READ_SECONDS
     access = _request("POST", f"{ACCOUNTS}/api/token", {"Content-Type": "application/json"}, json.dumps({
         "client_id": CLIENT_ID, "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer-session-token",
         "session_token": token}).encode()).get("id_token")
@@ -227,11 +236,13 @@ def read_consoles(token: str, zone: str, before: list[dict] | None = None) -> li
         try:
             if consoles and consoles[-1]["error"] == "too many requests":
                 raise NintendoError("too many requests")
+            if time.monotonic() > deadline:
+                raise NintendoError("unreachable")
             summaries = read("/v2/actions/playSummary/fetchDailySummaries", deviceId=identity)
             settings = read("/v3/actions/parentalControlSetting/fetchParentalControlSetting", deviceId=identity)
             if not isinstance(summaries.get("dailySummaries"), list):
                 raise NintendoError("unexpected")
-            console.update(read_at=int(time.time()), updated_at=_minutes(summaries.get("lastUpdatedAt")),
+            console.update(read_at=int(time.time()), updated_at=_timestamp(summaries.get("lastUpdatedAt")),
                            **_played(_rows(summaries, "dailySummaries")), **_rules(settings))
         except NintendoError as e:
             if e.code == "outdated":

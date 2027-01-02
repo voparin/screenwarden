@@ -336,6 +336,39 @@ def test_a_console_that_did_not_report_today(client, parent, fake):
     assert console["minutes"] is None and console["error"] is None
 
 
+def test_a_strange_time_does_not_break_the_page(client, parent, fake):
+    daily = fake.replies["/v2/actions/playSummary/fetchDailySummaries"]
+    for strange in (time.time() * 1000, 1e300, -5, "x", None):
+        daily["lastUpdatedAt"] = strange
+        connect(client, parent)
+        assert show(client, parent)["consoles"][0]["minutes"] == 110
+
+
+def test_a_slow_nintendo_does_not_keep_the_page_waiting(fake, monkeypatch):
+    fake.replies["/v3/actions/user/fetchOwnedDevices"]["ownedDevices"].append({"deviceId": "D2"})
+    clock = [0]
+    monkeypatch.setattr(nintendo.time, "monotonic", lambda: clock[0])
+    real = fake.open
+    monkeypatch.setattr(fake, "open", lambda *a, **k: (clock.__setitem__(0, clock[0] + 11), real(*a, **k))[1])
+    assert [c["error"] for c in nintendo.read_consoles("x", ZONE)] == [None, "unreachable"]
+
+
+def test_connected_again_while_another_page_asks(client, parent, fake, db_session, monkeypatch):
+    connect(client, parent)
+    from cloud.api.routes import nintendo as routes
+    real = routes._refresh
+
+    def refresh(account, zone, db):
+        db.expunge(account)  # loaded before the other page connected
+        connect(client, parent)
+        real(account, zone, db)
+
+    monkeypatch.setattr(routes, "_refresh", refresh)
+    assert show(client, parent)["pending"]
+    monkeypatch.setattr(routes, "_refresh", real)
+    assert show(client, parent)["consoles"]
+
+
 def test_refused_for_every_console_means_connecting_again(client, parent, fake):
     fake.replies["/v2/actions/playSummary/fetchDailySummaries"] = (403, {})
     connect(client, parent)

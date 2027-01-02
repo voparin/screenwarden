@@ -135,10 +135,10 @@ def get_nintendo(
 def _refresh(account: NintendoAccount, zone: str, db: Session):
     now = _now()
     due = or_(NintendoAccount.ask_at.is_(None), NintendoAccount.ask_at <= now)
-    # Of several pages open at once only one asks
-    mine = db.query(NintendoAccount).filter(NintendoAccount.id == account.id, due).update(
-        {NintendoAccount.ask_at: now + ASK_AGAIN}, synchronize_session=False)
     account_id, token, before = account.id, account.token, account.consoles
+    # Of several pages open at once only one asks, and only with the newest login
+    mine = db.query(NintendoAccount).filter_by(id=account_id, token=token).filter(due).update(
+        {NintendoAccount.ask_at: now + ASK_AGAIN}, synchronize_session=False)
     db.commit()  # also gives the connection back while Nintendo takes its time
     if not mine:
         return
