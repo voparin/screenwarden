@@ -268,10 +268,14 @@ def test_a_file_that_cannot_be_written_stays_as_it_was(tmp_path, monkeypatch):
     assert path.stat().st_mode & 0o777 == 0o644
 
 
-@pytest.mark.parametrize("step", ["_install_tray", "_start_trays"])
-def test_a_problem_with_the_icon_does_not_fail_the_installation(computer, monkeypatch, capsys, step):
+@pytest.mark.parametrize("step, error", [
+    ("_install_tray", OSError("read-only")),
+    ("_start_trays", OSError("read-only")),
+    ("_start_trays", UnicodeDecodeError("utf-8", b"\xc3", 0, 1, "read-only")),
+])
+def test_a_problem_with_the_icon_does_not_fail_the_installation(computer, monkeypatch, capsys, step, error):
     def fail(*_):
-        raise OSError("read-only")
+        raise error
 
     monkeypatch.setattr(cli, "_install_tray", lambda: True)
     monkeypatch.setattr(cli, step, fail)

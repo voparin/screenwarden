@@ -321,7 +321,7 @@ def cmd_install(args):
     if has_desktop:
         try:
             _start_trays(list(raw["users"]))
-        except (OSError, subprocess.SubprocessError) as e:
+        except Exception as e:  # also program names that are not valid text
             print(f"[--] The tray icon did not start now: {e}. Log out and in again.")
     if pairing_error:
         print(f"[!!] {pairing_error}")
