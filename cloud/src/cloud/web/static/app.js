@@ -104,8 +104,6 @@ function duration(seconds) {
 // The API sends UTC timestamps without a zone marker.
 const parseUtc = (text) => new Date(/(Z|[+-]\d\d:\d\d)$/.test(text) ? text : `${text}Z`);
 
-// The phone syncs every 30 seconds while its screen is on
-const IN_USE_MS = 75_000;
 const isOnline = (device) => device.last_seen_at && Date.now() - parseUtc(device.last_seen_at) < ONLINE_MS;
 
 function lastSeen(device) {
@@ -388,8 +386,7 @@ function childBlock(device, user) {
   if (today.pending_extra_seconds) extra.push(`${duration(today.pending_extra_seconds)} extra idő még úton van az eszközre.`);
   if (extra.length) block.append(el("p", { className: "muted", textContent: extra.join(" ") }));
 
-  const inUse = today.current_app && Date.now() - parseUtc(device.last_seen_at) < IN_USE_MS;
-  if (inUse) block.append(el("p", { textContent: `Most: ${today.current_app}` }));
+  if (today.current_app) block.append(el("p", { textContent: `Most: ${today.current_app}` }));
   const top = (today.apps ?? []).filter((app) => app.seconds >= 60).slice(0, 3);
   if (top.length) {
     block.append(el("p", { className: "muted", textContent: `Legtöbbet ma: ${top.map((app) => `${app.name} (${duration(app.seconds)})`).join(", ")}.` }));
@@ -398,7 +395,7 @@ function childBlock(device, user) {
   block.append(el("div", { className: "actions" },
     button("Extra idő", () => openGrant(user, who), "", who),
     button("Limit", () => openLimit(user, who), "", who),
-    today.apps ? button("Alkalmazások", () => openApps(user, who), "", who) : null,
+    today.has_apps ? button("Alkalmazások", () => openApps(user, who), "", who) : null,
     history,
     assign));
   return block;

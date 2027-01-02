@@ -29,7 +29,14 @@ final class Store {
     }
 
     /** The parent disconnected the phone. The limits stay in force. */
-    void forgetToken() { prefs.edit().remove("token").commit(); }
+    void forgetToken() {
+        SharedPreferences.Editor edit = prefs.edit().remove("token");
+        // Whoever pairs the phone next must not get to see them
+        for (String key : prefs.getAll().keySet()) {
+            if (key.startsWith("apps_")) edit.remove(key);
+        }
+        edit.commit();
+    }
 
     Policy policy() {
         return new Policy(prefs.getInt("limit", Policy.NO_LIMIT),

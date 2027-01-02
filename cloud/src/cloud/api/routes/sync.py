@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from cloud import releases
-from cloud.db.retention import forget_old_apps, oldest_app_day
+from cloud.db.retention import oldest_app_day
 from cloud.db.session import get_db
 from cloud.db.models import Device, ChildUser, DailyUsageMirror, Command, ConfigMirror
 from cloud.api.limiter import sync_limiter as limiter
@@ -181,7 +181,6 @@ def sync(
                 "grace_minutes": cfg.grace_minutes,
             }
 
-    forget_old_apps(db)
     reply = {"commands": commands_out, "config": config_out}
     if send_update:
         reply["update"] = {"id": device.update_id, "version": device.update_version}

@@ -43,7 +43,7 @@ final class Api {
             throws IOException, JSONException {
         JSONObject entry = new JSONObject().put("username", child).put("date", day)
                 .put("total_seconds", seconds).put("last_sync_at", day);
-        // Without usage access there is nothing to tell
+        // Null if the phone cannot tell
         if (apps != null) entry.put("apps", apps).put("current_app", currentApp);
         JSONArray confirmed = new JSONArray();
         for (Map.Entry<String, Long> ack : acks.entrySet()) {

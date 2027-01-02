@@ -114,8 +114,10 @@ public class FlowTest {
                 inApps += server.lastApps.getJSONObject(i).getLong("seconds");
             }
             assertTrue("Apps: " + server.lastApps, names.contains("ScreenWarden") && names.contains("Kezdőképernyő"));
-            assertTrue(inApps + " of " + server.lastTotal + " seconds have an app: " + server.lastApps,
-                    inApps <= server.lastTotal && inApps >= server.lastTotal - 10);
+            // Apps are recorded from the pairing on
+            long sincePairing = server.lastTotal - server.firstTotal;
+            assertTrue(inApps + " of " + sincePairing + " seconds have an app: " + server.lastApps,
+                    inApps <= server.lastTotal && inApps >= sincePairing - 10);
             assertTrue("No app in use was sent", server.sawCurrentApp);
             assertTrue("Counted " + server.lastTotal, server.lastTotal >= 55 && server.lastTotal <= 75);
             // The first confirmation gets an error, so it has to be sent again
@@ -147,6 +149,7 @@ public class FlowTest {
         final ServerSocket socket = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"));
         volatile JSONObject registered;
         volatile long grantSeconds;
+        volatile long firstTotal = -1;
         volatile long lastTotal;
         volatile JSONArray lastApps = new JSONArray();
         volatile boolean sawCurrentApp;
@@ -187,7 +190,7 @@ public class FlowTest {
             }
             char[] body = new char[length];
             for (int n = 0; n < length; ) n += in.read(body, n, length - n);
-            JSONObject json = new JSONObject(new String(body));
+            JSONObject json = new JSONObject(new String(new String(body).getBytes("ISO-8859-1"), "UTF-8"));
             String reply;
             if (path.equals("/devices/register")) {
                 registered = json;
@@ -196,6 +199,7 @@ public class FlowTest {
                 syncs++;
                 JSONObject user = json.getJSONArray("users").getJSONObject(0);
                 lastTotal = user.getLong("total_seconds");
+                if (firstTotal < 0) firstTotal = lastTotal;
                 lastApps = user.getJSONArray("apps");
                 sawCurrentApp |= user.has("current_app");
                 JSONArray acks = json.getJSONArray("acks");

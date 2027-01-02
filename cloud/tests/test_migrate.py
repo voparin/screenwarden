@@ -78,6 +78,16 @@ def test_server_upgrades_when_it_starts(engine, monkeypatch):
     logger = logging.getLogger("uvicorn.error")
     with TestClient(app) as client:
         assert client.get("/").status_code == 200
+        with engine.begin() as connection:
+            connection.execute(text("UPDATE daily_usage_mirror SET date = '2020-01-01', apps = '[]'"))
+    with TestClient(app):  # old app lists go at every start, with no device in touch
+        for _ in range(50):
+            with engine.connect() as connection:
+                if connection.execute(text("SELECT apps FROM daily_usage_mirror")).scalar() is None:
+                    break
+            time.sleep(0.1)
+        else:
+            pytest.fail("The old app list is still there")
     assert_current(engine)
     assert not logger.disabled
 

@@ -155,7 +155,7 @@ def apps_entry(day, apps, **more):
     return {"username": "Alex", "date": str(day), "total_seconds": 100, "last_sync_at": "x", "apps": apps, **more}
 
 
-def test_apps_of_each_day(client, db_session, monkeypatch):
+def test_apps_of_each_day(client, db_session):
     from cloud.db import retention
     user, token = make_family_device_user(db_session)
     user.username = "Alex"
@@ -163,7 +163,6 @@ def test_apps_of_each_day(client, db_session, monkeypatch):
     today = datetime.now(timezone.utc).date()
 
     def sync(*entries):
-        monkeypatch.setattr(retention, "_checked_at", None)
         r = client.post("/sync", headers={"X-Device-Token": user.device.device_token}, json={"users": entries})
         assert r.status_code == 200
 
@@ -171,11 +170,16 @@ def test_apps_of_each_day(client, db_session, monkeypatch):
         return {row["date"]: row["apps"] for row in client.get(f"/users/{user.id}/history", headers=auth(token)).json()}
 
     many = [{"name": "y" * 500, "seconds": n} for n in range(150)]
+    assert get_today(client, user, token)["has_apps"] is False
     sync(apps_entry(today - timedelta(days=1), many))
+    assert get_today(client, user, token)["has_apps"] is True, "yesterday's can be opened today"
     sync(apps_entry(today, [{"name": "Chrome", "seconds": 5}, {"name": "YouTube", "seconds": 90}], current_app="YouTube"))
     got = get_today(client, user, token)
     assert got["apps"] == [{"name": "YouTube", "seconds": 90}, {"name": "Chrome", "seconds": 5}]
     assert got["current_app"] == "YouTube"
+    user.device.last_seen_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+    db_session.commit()
+    assert get_today(client, user, token)["current_app"] is None, "the phone is not in use"
     yesterday = history()[str(today - timedelta(days=1))]
     assert len(yesterday) == 100 and yesterday[0] == {"name": "y" * 100, "seconds": 149}
 
@@ -190,8 +194,18 @@ def test_apps_of_each_day(client, db_session, monkeypatch):
     row = db_session.query(DailyUsageMirror).filter_by(date=today).one()
     row.date = old = today - timedelta(days=31)
     db_session.commit()
-    sync()
+    user.current_app = "YouTube"
+    user.device.last_seen_at = datetime.now(timezone.utc) - timedelta(hours=2)
+    db_session.commit()
+    retention.forget_old_apps()
     db_session.expire_all()
     assert row.apps is None and row.total_seconds == 100
+    assert user.current_app is None
+    assert len(history()[str(today - timedelta(days=1))]) == 100
     sync(apps_entry(old, many))
     assert history()[str(old)] is None
+
+    sync(apps_entry(today, many, current_app="YouTube"))
+    client.delete(f"/devices/{user.device_id}/token", headers=auth(token))
+    db_session.expire_all()
+    assert user.current_app is None

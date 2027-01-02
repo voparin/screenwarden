@@ -208,7 +208,8 @@ public class GuardService extends Service {
     }
 
     private void countApp(long gap) {
-        String pkg = Foreground.allowed(this) ? foreground.app() : null;
+        // Unpaired, there is nobody to keep it for
+        String pkg = store.token() != null && Foreground.allowed(this) ? foreground.app() : null;
         if (pkg == null) {
             currentApp = null;
             return;
@@ -303,7 +304,9 @@ public class GuardService extends Service {
         Map<String, Long> acks = store.acks();
         JSONArray report = null;
         try {
-            if (Foreground.allowed(this)) report = store.apps(sentDay).report();
+            report = store.apps(sentDay).report();
+            // Without usage access, no apps means that we do not know
+            if (report.length() == 0 && !Foreground.allowed(this)) report = null;
         } catch (JSONException e) {
             Log.e(TAG, "No app list", e);
         }
@@ -330,7 +333,10 @@ public class GuardService extends Service {
                 syncing = false;
                 // An answer for an earlier pairing says nothing about this one
                 boolean current = token.equals(store.token());
-                if (disconnected && current) store.forgetToken();
+                if (disconnected && current) {
+                    store.forgetToken();
+                    apps = new Apps();
+                }
                 if (current) syncStatus = disconnected || result != null ? "" : failure;
                 if (result == null) return;
                 store.markSynced(sentDay, seconds);
