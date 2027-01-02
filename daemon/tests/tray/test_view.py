@@ -59,3 +59,10 @@ def test_duration():
 def test_child_sees_what_the_parent_sees():
     view = build_view({"alex": status(apps=[{"name": "Firefox", "seconds": 90}])}, "alex", now=1010)
     assert view.lines[2:] == ["Ma futott (a szülőd is látja):", "    Firefox: 2 perc"]
+
+
+def test_version_for_all_and_the_newer_one_for_parents():
+    both = status(version="0.6.1", newer_version="0.7.0")
+    child, parent = (build_view({"alex": both}, me, now=1010) for me in ("alex", "mum"))
+    assert (child.version, child.newer_version) == ("0.6.1", None)
+    assert (parent.version, parent.newer_version) == ("0.6.1", "0.7.0")

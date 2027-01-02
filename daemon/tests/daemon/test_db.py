@@ -114,3 +114,21 @@ def test_unsynced_days(db):
     db.mark_synced(date(2027, 1, 1), "p")
     db.mark_synced(date(2027, 1, 2), "p")
     assert db.unsynced_day_before(today, "p") is None
+
+
+def test_time_counts_on_while_the_disk_is_full(tmp_path):
+    path, day = str(tmp_path / "usage.db"), date(2027, 1, 2)
+    db = Database(path)
+    db.init_schema()
+    db.add_usage_seconds("alex", day, 30)
+    db._conn.execute("PRAGMA query_only = 1")
+    db.add_usage_seconds("alex", day, 30)
+    db.add_usage_seconds("alex", day, 30)
+    assert db.get_usage_today("alex", day) == 90
+    db._conn.execute("PRAGMA query_only = 0")
+    db.add_usage_seconds("bea", day, 30)
+    assert db.get_usage_today("alex", day) == 90
+    db.close()
+    db = Database(path)
+    assert (db.get_usage_today("alex", day), db.get_usage_today("bea", day)) == (90, 30)
+    db.close()

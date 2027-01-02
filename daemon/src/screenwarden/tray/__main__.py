@@ -92,6 +92,15 @@ class Tray:
             item = Gtk.MenuItem(label="Szülői oldal megnyitása")
             item.connect("activate", lambda _: open_page(view.parent_page))
             menu.append(item)
+            if view.newer_version:
+                item = Gtk.MenuItem(label=f"Új verzió: {view.newer_version} (frissítés a szülői oldalon)")
+                item.connect("activate", lambda _: open_page(view.parent_page))
+                menu.append(item)
+        if view.version:
+            menu.append(Gtk.SeparatorMenuItem())
+            item = Gtk.MenuItem(label=f"Verzió: {view.version}")
+            item.set_sensitive(False)
+            menu.append(item)
         menu.show_all()
         return menu
 

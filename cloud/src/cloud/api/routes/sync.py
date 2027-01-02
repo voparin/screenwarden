@@ -194,6 +194,9 @@ def sync(
             }
 
     reply = {"commands": commands_out, "config": config_out}
+    if device.platform == "linux":
+        # For the parent's tray icon
+        reply["newer_version"] = releases.newer_than(device.version)
     if send_update:
         reply["update"] = {"id": device.update_id, "version": device.update_version}
     db.commit()
