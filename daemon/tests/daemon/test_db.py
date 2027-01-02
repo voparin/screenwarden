@@ -16,7 +16,7 @@ def test_init_schema_creates_tables(db):
     tables = {r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table'"
     ).fetchall()}
-    assert tables == {"sessions", "daily_usage", "time_grants", "app_usage"}
+    assert tables == {"sessions", "daily_usage", "time_grants", "app_usage", "unsynced_days"}
 
 
 def test_record_session_start(db):
@@ -103,3 +103,14 @@ def test_made_up_names_do_not_fill_the_list(db):
     db.add_app_seconds("alex", day, Running({"Firefox"}), 30, "p")
     names = [app["name"] for app in db.get_apps("alex", day, "p")]
     assert len(names) == 72 and "Firefox" in names and INCOMPLETE in names
+
+
+def test_unsynced_days(db):
+    today = date(2027, 1, 3)
+    for day in (today, date(2027, 1, 2), date(2027, 1, 1), date(2027, 1, 1)):
+        db.mark_unsynced(day, "p")
+    assert db.unsynced_day_before(today, "p") == date(2027, 1, 1)
+    assert db.unsynced_day_before(today, "another family") is None
+    db.mark_synced(date(2027, 1, 1), "p")
+    db.mark_synced(date(2027, 1, 2), "p")
+    assert db.unsynced_day_before(today, "p") is None

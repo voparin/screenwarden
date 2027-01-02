@@ -288,3 +288,49 @@ def test_apps_go_to_the_cloud_and_never_stop_the_limit(tmp_path, tray_dir, broke
     # Disconnected, nobody sees them, and the child is not told otherwise
     assert json.loads((tray_dir / "jakob.json").read_text()).get("apps") == (None if broken else sent[-1])
     assert "apps" not in json.loads((tray_dir / "admin" / "jakob.json").read_text())
+
+
+def test_days_spent_offline_are_sent_later(tmp_path):
+    from datetime import timedelta
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "cloud: {device_token: token}\n"
+        "users: {jakob: {daily_limit_minutes: 60, warning_minutes: 0, grace_minutes: 0}}\n"
+    )
+    today = datetime.now().date()
+    old = [today - timedelta(days=n) for n in (2, 1)]
+    pairing = daemon_main.hashlib.sha256(b"token").hexdigest()[:16]
+    db = daemon_main.Database(str(tmp_path / "usage.db"))
+    db.init_schema()
+    for n, day in enumerate(old):
+        db.add_usage_seconds("jakob", day, 100 + n)
+        db.add_app_seconds("jakob", day, Running({f"App {n}"}), 100 + n, pairing)
+        db.mark_unsynced(day, pairing)
+    db.close()
+    sent = []
+
+    def sync(self, users, today, apps, **kwargs):
+        sent.append((today, users["jakob"], [a["name"] for a in apps["jakob"]]))
+        return SyncResult(ok=len(sent) != 2)  # the second one fails
+
+    with (
+        patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
+        patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
+        patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+        patch.object(daemon_main.uvicorn, "run"),
+        patch.object(daemon_main.signal, "signal"),
+        FakeTime(end=150).patch(),
+        patch.object(daemon_main.SessionDetector, "is_active", return_value=False),
+        patch.object(daemon_main.CloudSync, "sync", sync),
+        pytest.raises(StopLoop),
+    ):
+        daemon_main.run()
+    first, second = (old[0], 100, ["App 0"]), (old[1], 101, ["App 1"])
+    now = (today, 0, [])
+    assert sent == [first, second, now, second, now]
+
+
+def test_unreadable_apps_hold_nothing_up():
+    db = MagicMock()
+    db.get_apps.side_effect = db.unsynced_day_before.side_effect = OSError
+    assert daemon_main._apps(db, "jakob", None, "p") == [] and daemon_main._unsynced_day(db, None, "p") is None

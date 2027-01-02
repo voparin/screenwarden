@@ -49,6 +49,11 @@ class Database:
                 pairing TEXT NOT NULL,
                 PRIMARY KEY (user, date, name, pairing)
             );
+            CREATE TABLE IF NOT EXISTS unsynced_days (
+                date DATE NOT NULL,
+                pairing TEXT NOT NULL,
+                PRIMARY KEY (date, pairing)
+            );
         """)
         with self._lock:
             self._conn.commit()
@@ -111,10 +116,29 @@ class Database:
             )
             self._conn.commit()
 
+    def mark_unsynced(self, day: date, pairing: str):
+        with self._lock:
+            self._conn.execute("INSERT OR IGNORE INTO unsynced_days VALUES (?, ?)", (day.isoformat(), pairing))
+            self._conn.commit()
+
+    def mark_synced(self, day: date, pairing: str):
+        with self._lock:
+            self._conn.execute("DELETE FROM unsynced_days WHERE date = ? AND pairing = ?", (day.isoformat(), pairing))
+            self._conn.commit()
+
+    def unsynced_day_before(self, today: date, pairing: str) -> date | None:
+        """The oldest day whose final numbers have not reached the server."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT MIN(date) AS day FROM unsynced_days WHERE date < ? AND pairing = ?",
+                (today.isoformat(), pairing)).fetchone()
+        return date.fromisoformat(row["day"]) if row["day"] else None
+
     def forget_old_apps(self, today: date):
         """After 30 days, as on the server."""
         with self._lock:
-            self._conn.execute("DELETE FROM app_usage WHERE date < ?", ((today - timedelta(days=30)).isoformat(),))
+            for table in ("app_usage", "unsynced_days"):
+                self._conn.execute(f"DELETE FROM {table} WHERE date < ?", ((today - timedelta(days=30)).isoformat(),))
             self._conn.commit()
 
     def get_apps(self, user: str, day: date, pairing: str) -> list[dict]:

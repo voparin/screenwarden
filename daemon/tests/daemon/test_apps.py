@@ -71,7 +71,10 @@ def test_running_apps(tmp_path, monkeypatch):
     group("app-gnome-closed-4.scope", populated=0)
     group("app-gnome-" + "x" * 150 + "-5.scope")
     group(r"app-gnome-bad\x00\xff\x0aname-6.scope")
-    known = {"Firefox", "The Game", "Fájlok", "Steam", "Google Chrome"}
+    desktop("org.chat", "[Desktop Entry]\nName=Chat\n")
+    (tmp_path / "autostart/org.chat.desktop").write_text("[Desktop Entry]\nName=Chat\n")
+    group("app-gnome-org.chat-88.scope")  # opened by hand
+    known = {"Chat", "Firefox", "The Game", "Fájlok", "Steam", "Google Chrome"}
     assert apps.running_apps(me.pw_name) == apps.Running(known, {"x" * 100, "bad\ufffdname"})
 
     # Made up ones do not push out the real ones, and the parent can see that something is wrong

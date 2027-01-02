@@ -21,7 +21,7 @@ DESKTOP_FILES = [Path(p) for p in (
     "/var/lib/snapd/desktop/applications",
     "/var/lib/flatpak/exports/share/applications",
 )]
-# What is in here starts with every desktop, like our own tray icon, so it tells nothing
+# What starts with every desktop, like our own tray icon
 AUTOSTART_FILES = Path("/etc/xdg/autostart")
 # The child can create any number of groups, and name them anything
 MAX_GROUPS = 5000
@@ -46,6 +46,7 @@ class Entry:
     hidden: bool
     program: str
     snap: str
+    autostarted: bool = False
 
 
 def app_id(unit: str) -> tuple[str, bool] | None:
@@ -114,7 +115,8 @@ def _menu() -> dict[str, Entry]:
         for directory, _ in state:
             for path in directory.glob("*.desktop"):
                 if directory == AUTOSTART_FILES:
-                    entries[path.stem] = Entry(path.stem, hidden=True, program="", snap="")
+                    entry = entries.setdefault(path.stem, Entry(path.stem, hidden=True, program="", snap=""))
+                    entry.autostarted = True
                 elif path.stem not in entries and (entry := _read_entry(path)):
                     entries[path.stem] = entry
         _menu_state, _menu_entries = state, entries
@@ -172,6 +174,8 @@ def running_apps(username: str) -> Running:
         if not app or not _in_use(group):
             continue
         identifier, started = app
+        if "@autostart" in group.name and identifier in menu and menu[identifier].autostarted:
+            continue  # part of the desktop, and not what the child opened
         name, known = _name_in_menu(identifier, menu)
         if name:
             running.known.add(name)
