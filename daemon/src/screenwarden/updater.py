@@ -172,7 +172,10 @@ def check(version: str, server: str | None):
             if looped and (status.get("cloud_ok_at") or not server):
                 return
         if looped:
+            asked = time.monotonic()
             answered += answers(server)
+            # Nobody watched the new version meanwhile, which can be minutes on a bad network
+            deadline += time.monotonic() - asked
             if answered > SERVER_ANSWERS:
                 # Then the parent could not even send the next update
                 raise UpdateError("the new version did not reach the server")

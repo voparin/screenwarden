@@ -321,11 +321,16 @@ def test_check_wants_two_rounds_of_one_process_and_the_server(monkeypatch):
         while rounds and clock[0] >= rounds[0][0]:
             updater.STATUS_FILE.write_text(json.dumps(rounds.pop(0)[1]))
 
-    def run(*statuses, server=None, online_from=0):
+    def run(*statuses, server=None, online_from=0, probe_takes=0):
         """What is wrong with (when, version, pid, cloud_ok_at) statuses."""
         updater.STATUS_FILE.unlink(missing_ok=True)
         clock[0] = 0
-        monkeypatch.setattr(updater, "answers", lambda server: clock[0] >= online_from)
+
+        def answers(server):
+            sleep(probe_takes)
+            return clock[0] >= online_from
+
+        monkeypatch.setattr(updater, "answers", answers)
         # The computer's own clock runs backwards here
         rounds[:] = [(at, {"version": v, "pid": pid, "updated_at": 50000 - at, "cloud_ok_at": ok})
                      for at, v, pid, ok in statuses]
@@ -347,7 +352,9 @@ def test_check_wants_two_rounds_of_one_process_and_the_server(monkeypatch):
     # Hours without internet are not its fault
     assert run(*alive[:600], (18030, "0.6.0", 2, 9), server="x", online_from=18000) is None
     assert run(*alive, server="x", online_from=18000) == no_server
+    assert run(*alive[:600], (18030, "0.6.0", 2, 9), server="x", online_from=18000, probe_takes=150) is None
     # But then it has to stay alive
+    assert run(*good, server="x", online_from=18000, probe_takes=150) == no_start and clock[0] < 3600
     assert run(*good, server="x", online_from=18000) == no_start and clock[0] < 200
     crashing = [(40 * n + r, "0.6.0", n, None) for n in range(1, 500) for r in (0, 30)]
     assert run(*crashing, server="x", online_from=18000) == no_start and clock[0] < 400
