@@ -86,6 +86,9 @@ button.link { border-color: transparent; background: none; color: var(--accent);
 .actions, .presets { display: flex; flex-wrap: wrap; gap: .5rem; }
 .child .actions { margin-top: .5rem; }
 .version { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1rem; border-top: 1px solid var(--line); padding-top: .75rem; }
+.player { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .25rem 1rem; border-top: 1px solid var(--line); padding-top: .75rem; }
+a { color: var(--accent); }
+ol { margin: 0; padding-left: 1.25rem; display: grid; gap: .5rem; }
 .version .warning { color: var(--danger); }
 
 dialog { width: min(100% - 2rem, 28rem); max-height: calc(100dvh - 2rem); overflow: auto; padding: 1.25rem; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--text); }

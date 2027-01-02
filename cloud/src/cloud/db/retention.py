@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 
 from cloud.db import session
-from cloud.db.models import ChildUser, DailyUsageMirror, Device
+from cloud.db.models import ChildUser, DailyUsageMirror, Device, NintendoAccount
 
 APP_DAYS = 30
 CHECK_SECONDS = 3600
@@ -27,6 +27,9 @@ def forget_old_apps() -> None:
         db.query(DailyUsageMirror).filter(
             DailyUsageMirror.date < oldest_app_day(), DailyUsageMirror.apps.is_not(None),
         ).update({DailyUsageMirror.apps: None}, synchronize_session=False)
+        db.query(NintendoAccount).filter(
+            NintendoAccount.read_at < datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=APP_DAYS),
+        ).update({NintendoAccount.consoles: None, NintendoAccount.read_at: None}, synchronize_session=False)
         silent = db.query(Device.id).filter(
             Device.last_seen_at < datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1))
         db.query(ChildUser).filter(

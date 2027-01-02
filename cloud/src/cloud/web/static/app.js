@@ -31,9 +31,10 @@ const session = {
 // --- API ---------------------------------------------------------------------
 
 class ApiError extends Error {
-  constructor(status, message) {
+  constructor(status, message, detail) {
     super(message);
     this.status = status;
+    this.detail = detail; // the server's own words, to look up a translation by
   }
 }
 
@@ -88,7 +89,10 @@ async function api(method, path, body) {
     showAuth("Lejárt a belépésed, lépj be újra.");
     throw new ApiError(401, "Lejárt a belépésed.");
   }
-  if (!response.ok) throw new ApiError(response.status, GENERIC_ERROR);
+  if (!response.ok) {
+    const problem = await response.json().catch(() => null);
+    throw new ApiError(response.status, GENERIC_ERROR, problem?.detail);
+  }
   return response.json();
 }
 
@@ -175,6 +179,8 @@ function showAuth(notice) {
   for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   $("#home").hidden = true;
   $("#devices").replaceChildren();
+  home = null;
+  nintendo = null;
   $("#auth").hidden = false;
   $("#auth-notice").textContent = notice ?? "";
   $("#auth-notice").hidden = !notice;
@@ -213,6 +219,9 @@ function showHome() {
   loadDevices();
 }
 
+let home = null; // what is on the page: the children and the devices
+let nintendo = null;
+
 let latestLoad = 0;
 async function loadDevices() {
   const load = ++latestLoad;
@@ -228,14 +237,31 @@ async function loadDevices() {
       }));
     }));
     if (stale()) return;
-    renderHome(children, devices);
+    home = [children, devices];
+    renderHome(...home);
     $("#load-error").hidden = true;
+    loadNintendo();
   } catch (error) {
     if (stale() || error.status === 401) return;
     if (!(error instanceof ApiError)) console.error(error);
     $("#load-error").textContent = `Nem sikerült frissíteni. ${error instanceof ApiError ? error.message : GENERIC_ERROR}`;
     $("#load-error").hidden = false;
   }
+}
+
+// On its own, because Nintendo may take its time
+async function loadNintendo() {
+  const token = session.refresh;
+  let answer;
+  try {
+    answer = await api("GET", `/nintendo?tz=${encodeURIComponent(TIME_ZONE)}`);
+  } catch (error) {
+    if (!(error instanceof ApiError)) console.error(error);
+    return; // what is shown stays, and the next round tries again
+  }
+  if (token !== session.refresh || !home) return;
+  nintendo = answer;
+  renderHome(...home);
 }
 
 let children = [];
@@ -252,8 +278,13 @@ function renderHome(kids, devices) {
   });
   const waiting = (child) => devices.some((device) => device.connected && device.child_id === child.id
     && device.users.some((user) => !known.has(user.child_id)));
-  const blocks = children.map((child) =>
-    kidBlock(child, cards((item) => item.child_id === child.id), waiting(child)));
+  const blocks = children.map((child) => kidBlock(child, [
+    ...cards((item) => item.child_id === child.id),
+    ...(nintendo?.consoles ?? []).flatMap((console) => {
+      const players = console.players.filter((player) => player.child_id === child.id);
+      return players.length ? [consoleCard(console, players)] : [];
+    }),
+  ], waiting(child)));
   const unassigned = cards((item) => !known.has(item.child_id));
   if (!children.length) {
     blocks.push(el("p", { className: "notice", textContent: unassigned.length
@@ -264,6 +295,7 @@ function renderHome(kids, devices) {
     blocks.push(el("section", { className: "kid" },
       el("h2", { textContent: "Még nincs gyerekhez rendelve" }), ...unassigned));
   }
+  if (children.length && nintendo && (nintendo.connected || nintendo.available)) blocks.push(nintendoBlock());
   $("#devices").replaceChildren(...blocks);
 }
 
@@ -402,6 +434,149 @@ function childBlock(device, user) {
     assign));
   return block;
 }
+
+// --- Nintendo ----------------------------------------------------------------
+
+const NINTENDO_ERRORS = {
+  expired: "A belépés lejárt vagy visszavontad. Kösd össze újra.",
+  refused: "A Nintendo megtagadta a hozzáférést. Próbáld újra összekötni.",
+  outdated: "A Nintendo megváltoztatta a szolgáltatását, a ScreenWardent kell hozzá frissíteni.",
+  "too many requests": "A Nintendo most túl soknak találja a kéréseket, egy óra múlva próbáljuk újra.",
+  unreachable: "A Nintendo most nem érhető el, később magától újra próbáljuk.",
+  unexpected: "A Nintendo olyan választ adott, amit nem értünk. Később magától újra próbáljuk.",
+  "login too old": "Ez a link egy korábbi belépésből való, vagy túl sok idő telt el. Zárd be ezt az ablakot, és kezdd újra.",
+  "wrong link": "Ez nem a jó link. A „Select this person” gomb linkjét másold ki, teljes egészében.",
+  "link refused": "A Nintendo nem fogadta el a linket, lehet, hogy már lejárt. Zárd be ezt az ablakot, és kezdd újra.",
+};
+
+const minutes = (count) => duration(count * 60);
+const clock = (count) => `${Math.floor(count / 60) % 24}:${String(count % 60).padStart(2, "0")}`;
+
+// The limit counts for the whole console, whoever plays
+function consoleLines(console) {
+  const lines = [];
+  if (console.limit_minutes != null) {
+    lines.push(`A konzolon ma összesen ${minutes(console.minutes)} ment el a közös ${minutes(console.limit_minutes)} keretből.`);
+  } else {
+    lines.push(`A konzolon ma összesen ${minutes(console.minutes)}, napi limit most nincs.`);
+  }
+  if (console.unknown_minutes) lines.push(`Ebből ${minutes(console.unknown_minutes)} játékosát a Nintendo nem mondja meg.`);
+  if (console.remaining_minutes != null) lines.push(`Még ${minutes(console.remaining_minutes)} maradt.`);
+  if (console.bedtime != null) lines.push(`Lefekvés: ${clock(console.bedtime)}.`);
+  return el("p", { className: "muted", textContent: lines.join(" ") });
+}
+
+function consoleHead(console) {
+  const updated = console.updated_at && new Date(console.updated_at * 1000)
+    .toLocaleString("hu-HU", { dateStyle: "medium", timeStyle: "short" });
+  return el("div", { className: "device-head" }, el("div", {},
+    el("h3", { textContent: console.name }),
+    el("p", { className: "muted", textContent: updated ? `Nintendo, adatok: ${updated}` : "Nintendo" })));
+}
+
+function consoleCard(console, players) {
+  return el("section", { className: "device" }, consoleHead(console), ...players.map((player) => {
+    const games = player.games.slice(0, 3).map((game) => `${game.name} (${minutes(game.minutes)})`);
+    return el("div", { className: "child" },
+      el("h4", { textContent: player.name }),
+      el("p", { className: "remaining", textContent: player.minutes ? `Ma ${minutes(player.minutes)}` : "Ma nem játszott" }),
+      games.length ? el("p", { className: "muted", textContent: `Legtöbbet ma: ${games.join(", ")}.` }) : null,
+      consoleLines(console));
+  }));
+}
+
+function nintendoBlock() {
+  const block = el("section", { className: "kid" }, el("div", { className: "kid-head" },
+    el("h2", { textContent: "Nintendo" }),
+    nintendo.connected ? button("Leválasztás", openNintendoDisconnect, "link", "Nintendo") : null));
+  if (!nintendo.connected) {
+    block.append(
+      el("p", { className: "muted", textContent: "Ha a Switchen be van állítva a szülői felügyelet, itt is láthatod, ki mennyit játszott." }),
+      el("div", { className: "actions" }, button("Nintendo összekötése", openNintendo)));
+    return block;
+  }
+  if (nintendo.error) {
+    block.append(el("div", { className: "notice" },
+      el("p", { className: "warning", textContent: NINTENDO_ERRORS[nintendo.error] ?? GENERIC_ERROR }),
+      ["expired", "refused"].includes(nintendo.error) && nintendo.available
+        ? button("Összekötés újra", openNintendo) : null));
+  } else if (!nintendo.consoles.length) {
+    block.append(el("p", { className: "notice", textContent: "Ennél a fióknál nincs konzol. Azzal a fiókkal kösd össze, amelyikkel a szülői felügyeletet kezeled." }));
+  }
+  block.append(...nintendo.consoles.map((console) => {
+    const card = el("section", { className: "device" }, consoleHead(console), consoleLines(console));
+    if (!console.players.length) {
+      card.append(el("p", { className: "muted", textContent: "Az elmúlt napokban senki nem játszott rajta." }));
+    }
+    card.append(...console.players.map((player) => {
+      const child = children.find((one) => one.id === player.child_id);
+      return el("div", { className: "player" },
+        el("span", { textContent: `${player.name}: ${child?.name ?? "még nincs gyerekhez rendelve"}` }),
+        button(child ? "Áthelyezés" : "Gyerekhez rendelés", () => openPlayer(player, console), "", player.name));
+    }));
+    return card;
+  }));
+  return block;
+}
+
+let nintendoLogin = null;
+
+async function openNintendo() {
+  nintendoLogin = null;
+  const dialog = openDialog("#nintendo-dialog");
+  $("form", dialog).reset();
+  const link = $("#nintendo-login");
+  link.removeAttribute("href");
+  const mine = nintendoLogin = {};
+  try {
+    const answer = await api("POST", "/nintendo/login");
+    if (nintendoLogin !== mine) return;
+    if (!answer.login_url.startsWith("https://accounts.nintendo.com/")) throw new Error("Unexpected login address");
+    mine.login = answer.login;
+    link.href = answer.login_url;
+  } catch (error) {
+    if (nintendoLogin !== mine) return;
+    showError(dialog, error instanceof ApiError ? error.message : GENERIC_ERROR);
+  }
+}
+
+onSubmit($("#nintendo-dialog form"), async ({ link }) => {
+  if (!nintendoLogin?.login) throw new ApiError(0, "Előbb lépj be a Nintendo oldalán.");
+  try {
+    await api("POST", "/nintendo", { login: nintendoLogin.login, link });
+  } catch (error) {
+    if (error.status === 429) throw new ApiError(429, "Túl sok próbálkozás. Várj egy percet.");
+    throw NINTENDO_ERRORS[error.detail] ? new ApiError(error.status, NINTENDO_ERRORS[error.detail]) : error;
+  }
+  $("#nintendo-dialog form").reset();
+  $("#nintendo-dialog").close();
+  loadDevices();
+});
+
+function openPlayer(player, console) {
+  target = player;
+  const select = $("form", openDialog("#player-dialog", `${player.name}, ${console.name}`)).elements.child_id;
+  select.replaceChildren(
+    ...children.map((child) => el("option", { value: child.id, textContent: child.name })),
+    el("option", { value: "", textContent: "Egyik sem" }));
+  if (children.some((child) => child.id === player.child_id)) select.value = player.child_id;
+}
+
+onSubmit($("#player-dialog form"), async ({ child_id }) => {
+  await api("PUT", `/nintendo/players/${encodeURIComponent(target.id)}`, { child_id: child_id || null });
+  $("#player-dialog").close();
+  loadDevices();
+});
+
+function openNintendoDisconnect() {
+  openDialog("#nintendo-disconnect-dialog");
+}
+
+onSubmit($("#nintendo-disconnect-dialog form"), async () => {
+  await api("DELETE", "/nintendo");
+  $("#nintendo-disconnect-dialog").close();
+  loadDevices();
+});
 
 // --- Children ----------------------------------------------------------------
 

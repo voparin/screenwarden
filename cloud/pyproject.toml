@@ -15,6 +15,7 @@ dependencies = [
     "asyncpg>=0.29",
     "psycopg2-binary>=2.9",
     "python-jose[cryptography]>=3.3",
+    "cryptography",
     "passlib[bcrypt,argon2]>=1.7",
     "slowapi>=0.1.9",
     "python-multipart>=0.0.9",

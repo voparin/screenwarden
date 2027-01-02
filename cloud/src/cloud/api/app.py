@@ -6,7 +6,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from cloud import releases
 from cloud.api.limiter import limiter
-from cloud.api.routes import auth, children, devices, users, sync
+from cloud.api.routes import auth, children, devices, nintendo, users, sync
 from cloud.db import migrate, retention, session
 from cloud.web import mount_web
 
@@ -30,6 +30,7 @@ def create_app(lifespan=None) -> FastAPI:
     app.include_router(children.router, prefix="/children", tags=["children"])
     app.include_router(devices.router, prefix="/devices", tags=["devices"])
     app.include_router(users.router, prefix="/users", tags=["users"])
+    app.include_router(nintendo.router, prefix="/nintendo", tags=["nintendo"])
     app.include_router(sync.router, tags=["sync"])
 
     mount_web(app)

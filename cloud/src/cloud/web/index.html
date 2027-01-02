@@ -155,6 +155,53 @@
   <div class="actions"><button type="button" data-close>Bezárás</button></div>
 </dialog>
 
+<dialog id="nintendo-dialog" aria-labelledby="nintendo-title">
+  <form>
+    <h2 id="nintendo-title">Nintendo összekötése</h2>
+    <ol>
+      <li><a id="nintendo-login" target="_blank" rel="noopener noreferrer">Nyisd meg a Nintendo oldalát</a>, és lépj be azzal a szülői fiókkal, amelyikkel a Switch felügyeletét kezeled.</li>
+      <li>A „Select this person” gombra <strong>ne kattints</strong>. Jobb klikk rajta (telefonon tartsd rajta az ujjad), majd a link másolása.</li>
+      <li>Illeszd be ide:</li>
+    </ol>
+    <label>A kimásolt link
+      <input name="link" type="password" autocomplete="off" required>
+    </label>
+    <p class="muted">A linket másnak ne küldd el. A belépésedet titkosítva tároljuk, és csak olvasunk vele, de a Nintendónál ez a belépés a beállításokhoz is jogot ad. Ez nem hivatalos kapcsolat, a Nintendo bármikor megszüntetheti.</p>
+    <p class="error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" data-close>Mégse</button>
+      <button class="primary">Összekötés</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="player-dialog" aria-labelledby="player-title">
+  <form>
+    <h2 id="player-title">Melyik gyerek ez a játékos?</h2>
+    <p class="who muted"></p>
+    <label>Gyerek
+      <select name="child_id"></select>
+    </label>
+    <p class="error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" data-close>Mégse</button>
+      <button class="primary">Mentés</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="nintendo-disconnect-dialog" aria-labelledby="nintendo-disconnect-title">
+  <form>
+    <h2 id="nintendo-disconnect-title">Leválasztod a Nintendót?</h2>
+    <p>Töröljük a belépésedet és a játékidőket a szerverünkről. A konzolon semmi nem változik, a Nintendo saját szülői felügyelete tovább működik.</p>
+    <p class="error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" data-close>Mégse</button>
+      <button class="danger">Leválasztás</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="disconnect-dialog" aria-labelledby="disconnect-title">
   <form>
     <h2 id="disconnect-title">Leválasztod az eszközt?</h2>
