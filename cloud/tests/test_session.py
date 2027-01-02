@@ -1,14 +1,23 @@
 import os
-import subprocess
-import sys
+
+import pytest
+from sqlalchemy import text
+
+from cloud.db.session import connect
+
+POSTGRES = os.getenv("TEST_POSTGRES_URL")
 
 
-def test_postgres_url_works_with_installed_driver():
-    # DATABASE_URL has no explicit driver in production, so SQLAlchemy's default
-    # Postgres driver must be one we install. Creating the engine imports it.
-    env = {**os.environ, "DATABASE_URL": "postgresql://user:pass@localhost/db"}
-    result = subprocess.run(
-        [sys.executable, "-c", "import cloud.db.session"],
-        env=env, capture_output=True, text=True,
-    )
-    assert result.returncode == 0, result.stderr
+@pytest.mark.skipif(not POSTGRES, reason="CI only")
+def test_survives_connections_dropped_by_the_database():
+    engine, other = connect(POSTGRES), connect(POSTGRES)
+    try:
+        with engine.connect() as connection:
+            pid = connection.execute(text("SELECT pg_backend_pid()")).scalar()
+        with other.connect() as connection:
+            assert connection.execute(text("SELECT pg_terminate_backend(:pid, 5000)"), {"pid": pid}).scalar()
+        with engine.connect() as connection:
+            assert connection.execute(text("SELECT pg_backend_pid()")).scalar() != pid
+    finally:
+        engine.dispose()
+        other.dispose()
