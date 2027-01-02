@@ -63,8 +63,7 @@ def app_id(unit: str) -> tuple[str, bool] | None:
     if match := re.fullmatch(r"app-(?:[^-]+-)?([^-]+)-[^-]+\.scope", unit):
         return _unescape(match[1]), True
     if match := re.fullmatch(r"app-(?:[^-]+-)?([^-@]+)(?:@[^@]*)?\.service", unit):
-        # Much of what starts at login is part of the desktop
-        return _unescape(match[1]), "@autostart" not in unit
+        return _unescape(match[1]), True
     return None
 
 
@@ -123,24 +122,23 @@ def _menu() -> dict[str, Entry]:
     return _menu_entries
 
 
-def _name_in_menu(app: str, menu: dict[str, Entry]) -> tuple[str | None, bool]:
-    """Its name, and whether the menu knows this app at all."""
+def _name_in_menu(app: str, menu: dict[str, Entry]) -> str | None:
     entry = menu.get(app)
     if entry and not entry.hidden:
-        return entry.name, True
+        return entry.name
     visible = [(i, e) for i, e in sorted(menu.items()) if not e.hidden]
     if entry and entry.program:
         # Chrome has a second, hidden entry, and runs under that name
         for _, other in visible:
             if other.program == entry.program:
-                return other.name, True
+                return other.name
     snap, underscore, _ = app.partition("_")
     if underscore:
         # The entry of a snap need not be named after the command that runs
         for other_id, other in visible:
             if other.snap == snap or other_id.startswith(f"{snap}_"):
-                return other.name, True
-    return None, entry is not None
+                return other.name
+    return None
 
 
 def _in_use(group: Path) -> bool:
@@ -174,12 +172,14 @@ def running_apps(username: str) -> Running:
         if not app or not _in_use(group):
             continue
         identifier, started = app
-        if "@autostart" in group.name and identifier in menu and menu[identifier].autostarted:
+        entry = menu.get(identifier)
+        if entry and entry.autostarted and (entry.hidden or "@autostart" in group.name):
             continue  # part of the desktop, and not what the child opened
-        name, known = _name_in_menu(identifier, menu)
+        name = _name_in_menu(identifier, menu)
         if name:
             running.known.add(name)
-        elif started and not known and (name := _clean(identifier)):
+        # Also what the menu hides: the child could give a game such a name
+        elif started and (name := entry.name if entry else _clean(identifier)):
             if len(running.own) < MAX_OWN_APPS:
                 running.own.add(name)
             elif name not in running.own:

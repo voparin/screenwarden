@@ -122,6 +122,7 @@ def run():
     revoked = False
     synced = True
     cleaned_on: date | None = None
+    started_at = time.monotonic()
 
     def handle_signal(signum, frame):
         nonlocal running
@@ -160,13 +161,6 @@ def run():
                         logger.exception("Could not record the apps of %s", username)
 
             enforce_locks()
-
-            if cleaned_on != today:
-                try:
-                    db.forget_old_apps(today)
-                    cleaned_on = today
-                except Exception:
-                    logger.exception("Could not delete old app lists")
 
             # Cloud sync — runs after local enforcement, never disrupts it
             if cloud:
@@ -238,6 +232,15 @@ def run():
                     updates.handle_soon(result.update)
                 except Exception:
                     logger.exception("Could not update")
+
+            # Not right after the start: the clock may still be wrong until there is a network
+            clock_is_right = (cloud and (synced or revoked)) or time.monotonic() - started_at > 3600
+            if cleaned_on != today and clock_is_right:
+                try:
+                    db.forget_old_apps(today)
+                    cleaned_on = today
+                except Exception:
+                    logger.exception("Could not delete old app lists")
 
             _write_status(trackers, db, today, cloud_ok_at)
             _write_tray_statuses(trackers, db, today, config.cloud.api_url if cloud else None,

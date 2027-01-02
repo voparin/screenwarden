@@ -153,9 +153,8 @@ def apps_of_the_child():
     wait_for("the child's session", lambda: subprocess.run(
         f"sudo test -S /run/user/{uid}/systemd/private", shell=True).returncode == 0, seconds=30)
     sh("loginctl list-sessions --no-pager")
-    # From within the child's session, as only that may move a program into a scope there
-    sh("sudo systemd-run --user -M kid@.host -q --unit=desktop systemd-run --user --scope -q --slice=app.slice "
-       "--unit=app-gnome-org.example.Paint-123.scope sleep infinity")
+    sh("sudo systemd-run --user -M kid@.host -q --slice=app.slice "
+       "--unit=app-gnome-org.example.Paint@123.service sleep infinity")
     time.sleep(2)
     sh(f"systemd-cgls --no-pager /user.slice/user-{uid}.slice", check=False)
     wait_for("the app on the parent page", lambda: [a["name"] for a in FakeCloud.apps] == ["Rajzoló"], seconds=90)

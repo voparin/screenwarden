@@ -18,7 +18,7 @@ UUID = "0f3e2d1c-aaaa-bbbb-cccc-0123456789ab"
     (f"snap.code.url-handler.{UUID}.scope", ("code_url-handler", False)),
     ("dbus-:1.2-org.gnome.Nautilus@0.service", ("org.gnome.Nautilus", False)),
     ("gnome-terminal-server.service", ("org.gnome.Terminal", False)),
-    (r"app-screenwarden\x2dtray@autostart.service", ("screenwarden-tray", False)),
+    (r"app-screenwarden\x2dtray@autostart.service", ("screenwarden-tray", True)),
     ("vte-spawn-1234.scope", None),
     ("app-gnome.slice", None),
 ])
@@ -74,8 +74,9 @@ def test_running_apps(tmp_path, monkeypatch):
     desktop("org.chat", "[Desktop Entry]\nName=Chat\n")
     (tmp_path / "autostart/org.chat.desktop").write_text("[Desktop Entry]\nName=Chat\n")
     group("app-gnome-org.chat-88.scope")  # opened by hand
+    group("app-mygame@autostart.service")  # the child made it start at login
     known = {"Chat", "Firefox", "The Game", "Fájlok", "Steam", "Google Chrome"}
-    assert apps.running_apps(me.pw_name) == apps.Running(known, {"x" * 100, "bad\ufffdname"})
+    assert apps.running_apps(me.pw_name) == apps.Running(known, {"x" * 100, "bad\ufffdname", "mygame", "Helper"})
 
     # Made up ones do not push out the real ones, and the parent can see that something is wrong
     for i in range(30):

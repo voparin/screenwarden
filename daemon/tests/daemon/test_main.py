@@ -334,3 +334,22 @@ def test_unreadable_apps_hold_nothing_up():
     db = MagicMock()
     db.get_apps.side_effect = db.unsynced_day_before.side_effect = OSError
     assert daemon_main._apps(db, "jakob", None, "p") == [] and daemon_main._unsynced_day(db, None, "p") is None
+
+
+@pytest.mark.parametrize("online, end, cleaned", [(True, 30, True), (False, 30, False), (False, 3700, True)])
+def test_old_apps_go_only_once_the_clock_can_be_trusted(tmp_path, online, end, cleaned):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("cloud: {device_token: token}\nusers: {}\n")
+    with (
+        patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
+        patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
+        patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+        patch.object(daemon_main.uvicorn, "run"),
+        patch.object(daemon_main.signal, "signal"),
+        FakeTime(end=end).patch(),
+        patch.object(daemon_main.CloudSync, "sync", return_value=SyncResult(ok=online)),
+        patch.object(daemon_main.Database, "forget_old_apps") as forget,
+        pytest.raises(StopLoop),
+    ):
+        daemon_main.run()
+    assert forget.call_count == cleaned
