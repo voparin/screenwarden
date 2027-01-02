@@ -1,4 +1,5 @@
 import grp
+import hashlib
 import json
 import logging
 import os
@@ -80,7 +81,8 @@ def run():
     # must not bring the config file's limits back.
     cloud_users: dict[str, UserConfig] = _load_cloud_limits() if cloud else {}
     saved_cloud_users = dict(cloud_users)
-    updates = Updates(config.cloud.api_url)
+    updates = Updates(config.cloud.api_url, config.cloud.device_token)
+    pairing = hashlib.sha256((config.cloud.device_token or "").encode()).hexdigest()[:16]
 
     def rebuild_trackers():
         for username, user_cfg in cloud_users.items():
@@ -115,7 +117,6 @@ def run():
 
     running = True
     cloud_ok_at: float | None = None
-    cloud_reached_at: float | None = None
 
     def handle_signal(signum, frame):
         nonlocal running
@@ -148,7 +149,7 @@ def run():
                 # Kept only for the parent page
                 if active and cloud:
                     try:
-                        db.add_app_seconds(username, today, running_apps(username), TICK_SECONDS)
+                        db.add_app_seconds(username, today, running_apps(username), TICK_SECONDS, pairing)
                     except Exception:
                         logger.exception("Could not record the apps of %s", username)
 
@@ -163,12 +164,10 @@ def run():
                         today=today,
                         version=updates.proven_version(),
                         update_failed=updates.failed(),
-                        apps={u: db.get_apps(u, today) for u in trackers},
+                        apps={u: db.get_apps(u, today, pairing) for u in trackers},
                     )
                     if result.ok:
                         cloud_ok_at = time.time()
-                    if result.ok or result.revoked:
-                        cloud_reached_at = time.time()
                     if result.revoked:
                         # Back to the limits set on this computer
                         cloud_users.clear()
@@ -215,8 +214,8 @@ def run():
                 except Exception:
                     logger.exception("Could not update")
 
-            _write_status(trackers, db, today, cloud_ok_at, cloud_reached_at)
-            _write_tray_statuses(trackers, db, today, config.cloud.api_url if cloud else None)
+            _write_status(trackers, db, today, cloud_ok_at)
+            _write_tray_statuses(trackers, db, today, config.cloud.api_url if cloud else None, pairing)
 
         except Exception:
             logger.exception("Unhandled error in daemon loop")
@@ -237,16 +236,13 @@ def run():
     logger.info("screenwarden daemon stopped")
 
 
-def _write_status(trackers: dict[str, Tracker], db: Database, today: date, cloud_ok_at: float | None,
-                  cloud_reached_at: float | None):
+def _write_status(trackers: dict[str, Tracker], db: Database, today: date, cloud_ok_at: float | None):
     """What the installer reads to tell whether everything works. Root only."""
     status = {
         "version": VERSION,
         "pid": os.getpid(),
         "updated_at": time.time(),
         "cloud_ok_at": cloud_ok_at,
-        # Also when it answered that this computer is disconnected
-        "cloud_reached_at": cloud_reached_at,
         "users": {
             username: {
                 "state": tracker.state.name,
@@ -312,7 +308,8 @@ def _private_gid(username: str) -> int:
     return user.pw_gid if grp.getgrgid(user.pw_gid).gr_name == username else 0
 
 
-def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date, parent_page: str | None):
+def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date, parent_page: str | None,
+                         pairing: str = ""):
     """What the tray icon shows: one file per child for them, one more for admins."""
     for_child = Path(TRAY_DIR)
     for_admins = for_child / "admin"
@@ -337,7 +334,7 @@ def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date
         }
         try:
             # Nobody is watched in secret
-            own = {**status, "apps": db.get_apps(username, today)[:5]} if parent_page else status
+            own = {**status, "apps": db.get_apps(username, today, pairing)[:5]} if parent_page else status
             _write_json(for_child / f"{username}.json", own, _private_gid(username))
             _write_json(for_admins / f"{username}.json", {**status, "parent_page": parent_page}, _admin_gid())
         except (OSError, KeyError) as e:

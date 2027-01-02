@@ -18,7 +18,7 @@ UUID = "0f3e2d1c-aaaa-bbbb-cccc-0123456789ab"
     (f"snap.code.url-handler.{UUID}.scope", ("code_url-handler", False)),
     ("dbus-:1.2-org.gnome.Nautilus@0.service", ("org.gnome.Nautilus", False)),
     ("gnome-terminal-server.service", ("org.gnome.Terminal", False)),
-    (r"app-screenwarden\x2dtray@autostart.service", None),
+    (r"app-screenwarden\x2dtray@autostart.service", ("screenwarden-tray", False)),
     ("vte-spawn-1234.scope", None),
     ("app-gnome.slice", None),
 ])
@@ -33,8 +33,8 @@ def test_running_apps(tmp_path, monkeypatch):
     files.mkdir()
     monkeypatch.setattr(apps, "CGROUPS", tmp_path)
     monkeypatch.setattr(apps, "DESKTOP_FILES", [tmp_path / "missing", files])
-    assert apps.running_apps(me.pw_name) == set()
-    assert apps.running_apps("nobody-by-this-name") == set()
+    assert apps.running_apps(me.pw_name) == apps.Running()
+    assert apps.running_apps("nobody-by-this-name") == apps.Running()
 
     def group(name, populated=1):
         (top / name).mkdir(parents=True)
@@ -45,13 +45,39 @@ def test_running_apps(tmp_path, monkeypatch):
 
     desktop("firefox_firefox", "[Desktop Entry]\nName=Firefox\n[Desktop Action new]\nName=New Window\n")
     desktop("org.gnome.Nautilus", "# x\n[Desktop Entry]\nName=Files\nName[hu]=Fájlok\n")
-    desktop("helper", "[Desktop Entry]\nName=Helper\nNoDisplay=true\n")
+    desktop("helper", "[Desktop Entry]\nName=Helper\nNoDisplay=true\nExec=/usr/bin/env helper\n")
+    desktop("other", "[Desktop Entry]\nName=Other\nExec=env other\n")
     desktop("closed", "[Desktop Entry]\nName=Closed\n")
+    desktop("steam", "[Desktop Entry]\nName=Steam\nExec=/usr/games/steam %U\n")
+    desktop("google-chrome", "[Desktop Entry]\nName=Google Chrome\nExec=/usr/bin/google-chrome-stable %U\n")
+    desktop("com.google.Chrome", "[Desktop Entry]\nName=Chrome\nNoDisplay=true\nExec=/usr/bin/google-chrome-stable\n")
+    desktop("game_game", "[Desktop Entry]\nName=The Game\nX-SnapInstanceName=game\n")
     group("app-gnome-firefox_firefox-12.scope")
     group(f"snap.firefox.firefox-{UUID}.scope")
+    group(f"snap.game.launcher-{UUID}.scope")
     group(r"app-dbus\x2d:1.2\x2dorg.gnome.Nautilus.slice/dbus-:1.2-org.gnome.Nautilus@0.service")
     group("dbus-:1.2-org.gnome.Something@0.service")
+    group("app-steam@autostart.service")
+    group(r"app-screenwarden\x2dtray@autostart.service")
+    group("app-com.google.Chrome-77.scope")
     group("app-gnome-helper-3.scope")
     group("app-gnome-closed-4.scope", populated=0)
     group("app-gnome-" + "x" * 150 + "-5.scope")
-    assert apps.running_apps(me.pw_name) == {"Firefox", "Fájlok", "x" * 100}
+    group(r"app-gnome-bad\x00\xff\x0aname-6.scope")
+    known = {"Firefox", "The Game", "Fájlok", "Steam", "Google Chrome"}
+    assert apps.running_apps(me.pw_name) == apps.Running(known, {"x" * 100, "bad\ufffdname"})
+
+    # Made up ones do not push out the real ones, and the parent can see that something is wrong
+    for i in range(30):
+        group(f"app-x-AAA{i}-1.scope")
+    running = apps.running_apps(me.pw_name)
+    assert running.known == known | {apps.INCOMPLETE} and len(running.own) == 20
+    monkeypatch.setattr(apps, "MAX_GROUPS", 3)
+    assert apps.INCOMPLETE in apps.running_apps(me.pw_name).known
+
+    desktop("new", "[Desktop Entry]\nName=New\n")
+    assert "new" in apps._menu()
+
+
+def test_broken_characters_in_names():
+    assert apps._clean("a\udcffb\0c\n") == "abc"

@@ -4,10 +4,14 @@ The desktop puts every app it starts into a control group of its own, named afte
 the app, so this needs no help from the user's session. Whether the app is in front
 is not known, and neither are the websites open in a browser.
 """
+import logging
 import pwd
 import re
+from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 CGROUPS = Path("/sys/fs/cgroup")
 # Only places the child cannot write to: this runs as root
@@ -17,16 +21,33 @@ DESKTOP_FILES = [Path(p) for p in (
     "/var/lib/snapd/desktop/applications",
     "/var/lib/flatpak/exports/share/applications",
 )]
-# The child can create any number of groups
-MAX_GROUPS = 1000
-MAX_APPS = 100
+# The child can create any number of groups, and name them anything
+MAX_GROUPS = 5000
+MAX_OWN_APPS = 20
 MAX_NAME = 100
+INCOMPLETE = "(Túl sok folyamat, a lista hiányos)"
+# These start other programs, so they say nothing about which app it is
+LAUNCHERS = {"env", "sh", "bash", "flatpak", "snap", "python3", "gjs", "pkexec", "sudo", "java", "wine"}
+
+
+@dataclass
+class Running:
+    # Apps in the computer's menu, by their names there
+    known: set[str] = field(default_factory=set)
+    # What only the child's own files know. The child chooses these names.
+    own: set[str] = field(default_factory=set)
+
+
+@dataclass
+class Entry:
+    name: str
+    hidden: bool
+    program: str
+    snap: str
 
 
 def app_id(unit: str) -> tuple[str, bool] | None:
     """The app a unit belongs to, and whether the user started it from the desktop."""
-    if "@autostart" in unit:
-        return None
     if unit == "gnome-terminal-server.service":
         return "org.gnome.Terminal", False
     # snap.firefox.firefox-<uuid>.scope, or with a dot before the uuid
@@ -39,7 +60,8 @@ def app_id(unit: str) -> tuple[str, bool] | None:
     if match := re.fullmatch(r"app-(?:[^-]+-)?([^-]+)-[^-]+\.scope", unit):
         return _unescape(match[1]), True
     if match := re.fullmatch(r"app-(?:[^-]+-)?([^-@]+)(?:@[^@]*)?\.service", unit):
-        return _unescape(match[1]), True
+        # Much of what starts at login is part of the desktop
+        return _unescape(match[1]), "@autostart" not in unit
     return None
 
 
@@ -47,26 +69,72 @@ def _unescape(name: str) -> str:
     return re.sub(r"(?:\\x[0-9a-f]{2})+", lambda m: bytes.fromhex(m[0].replace("\\x", "")).decode(errors="replace"), name)
 
 
-def app_name(app: str, started: bool) -> str | None:
-    """Its name in the menu, or None for what is not an app to the user."""
-    if "/" in app or "\0" in app:
+def _clean(name: str) -> str:
+    """The database takes no broken characters."""
+    return "".join(c for c in name if c.isprintable()).strip()[:MAX_NAME]
+
+
+def _read_entry(path: Path) -> Entry | None:
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
         return None
+    values = {}
+    for line in text.partition("[Desktop Entry]")[2].splitlines():
+        if line.startswith("["):
+            break
+        key, _, value = line.partition("=")
+        values.setdefault(key.strip(), value.strip())
+    program = values.get("Exec", "").split(" ")[0].strip('"').rpartition("/")[2]
+    return Entry(
+        name=_clean(values.get("Name[hu]") or values.get("Name") or path.stem) or path.stem,
+        hidden=values.get("NoDisplay") == "true" or values.get("Hidden") == "true",
+        program="" if program in LAUNCHERS else program,
+        snap=values.get("X-SnapInstanceName", ""),
+    )
+
+
+_menu_state = None
+_menu_entries: dict[str, Entry] = {}
+
+
+def _menu() -> dict[str, Entry]:
+    """The apps installed for everyone. Read again only when one comes or goes."""
+    global _menu_state, _menu_entries
+    state = []
     for directory in DESKTOP_FILES:
         try:
-            text = (directory / f"{app}.desktop").read_text(errors="replace")
+            state.append((directory, directory.stat().st_mtime_ns))
         except OSError:
             continue
-        entry = {}
-        for line in text.partition("[Desktop Entry]")[2].splitlines():
-            if line.startswith("["):
-                break
-            key, _, value = line.partition("=")
-            entry.setdefault(key.strip(), value.strip())
-        if entry.get("NoDisplay") == "true":
-            return None
-        return (entry.get("Name[hu]") or entry.get("Name") or app)[:MAX_NAME]
-    # Installed by the user alone. Of the rest, most are parts of the desktop.
-    return app[:MAX_NAME] if started else None
+    if state != _menu_state:
+        entries = {}
+        for directory, _ in state:
+            for path in directory.glob("*.desktop"):
+                if path.stem not in entries and (entry := _read_entry(path)):
+                    entries[path.stem] = entry
+        _menu_state, _menu_entries = state, entries
+    return _menu_entries
+
+
+def _name_in_menu(app: str, menu: dict[str, Entry]) -> tuple[str | None, bool]:
+    """Its name, and whether the menu knows this app at all."""
+    entry = menu.get(app)
+    if entry and not entry.hidden:
+        return entry.name, True
+    visible = [(i, e) for i, e in sorted(menu.items()) if not e.hidden]
+    if entry and entry.program:
+        # Chrome has a second, hidden entry, and runs under that name
+        for _, other in visible:
+            if other.program == entry.program:
+                return other.name, True
+    snap, underscore, _ = app.partition("_")
+    if underscore:
+        # The entry of a snap need not be named after the command that runs
+        for other_id, other in visible:
+            if other.snap == snap or other_id.startswith(f"{snap}_"):
+                return other.name, True
+    return None, entry is not None
 
 
 def _in_use(group: Path) -> bool:
@@ -87,13 +155,28 @@ def _groups(uid: int):
                 continue
 
 
-def running_apps(username: str) -> set[str]:
-    names = set()
+def running_apps(username: str) -> Running:
+    running = Running()
+    menu = _menu()
     try:
-        for group in islice(_groups(pwd.getpwnam(username).pw_uid), MAX_GROUPS):
-            app = app_id(group.name)
-            if app and _in_use(group) and (name := app_name(*app)):
-                names.add(name)
+        groups = list(islice(_groups(pwd.getpwnam(username).pw_uid), MAX_GROUPS + 1))
     except (OSError, KeyError):
-        pass  # not logged in to a desktop
-    return set(sorted(names)[:MAX_APPS])
+        return running  # not logged in to a desktop
+    incomplete = len(groups) > MAX_GROUPS
+    for group in groups:
+        app = app_id(group.name)
+        if not app or not _in_use(group):
+            continue
+        identifier, started = app
+        name, known = _name_in_menu(identifier, menu)
+        if name:
+            running.known.add(name)
+        elif started and not known and (name := _clean(identifier)):
+            if len(running.own) < MAX_OWN_APPS:
+                running.own.add(name)
+            elif name not in running.own:
+                incomplete = True
+    if incomplete:
+        logger.warning("%s runs too many things to list them all", username)
+        running.known.add(INCOMPLETE)
+    return running

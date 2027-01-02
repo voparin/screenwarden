@@ -140,11 +140,11 @@ def start():
         print(f"screenwarden install: {e}", flush=True)
 
 
-def answers(server: str) -> bool:
+def refuses(server: str, token: str = "none") -> bool:
     """True if syncing works there: the database had to be asked to refuse this token."""
     request = urllib.request.Request(
         f"{server.rstrip('/')}/sync", data=b'{"users": []}', method="POST",
-        headers={"Content-Type": "application/json", "X-Device-Token": "none"})
+        headers={"Content-Type": "application/json", "X-Device-Token": token})
     try:
         # Not more patient than the daemon, or a slow network would count against it
         urllib.request.urlopen(request, timeout=5).close()
@@ -155,7 +155,7 @@ def answers(server: str) -> bool:
     return False
 
 
-def check(version: str, server: str | None):
+def check(version: str, server: str | None, token: str | None = None):
     """Returns once one process of this version went through its loop twice, and reached the server if given.
 
     Without internet it waits: the limits work, and that is not the new version's fault.
@@ -176,11 +176,16 @@ def check(version: str, server: str | None):
             elif status["updated_at"] != last["updated_at"]:
                 last, looped = status, True
                 deadline = time.monotonic() + START_TIMEOUT_SECONDS
-            if looped and (status.get("cloud_ok_at") or status.get("cloud_reached_at") or not server):
+            if looped and (status.get("cloud_ok_at") or not server):
                 return
         if looped:
             asked = time.monotonic()
-            answered += answers(server)
+            if refuses(server):
+                answered += 1
+                # Asked here, apart from the new version, which might send a wrong token
+                if token and refuses(server, token):
+                    print("The parent disconnected this computer", flush=True)
+                    return
             # Nobody watched the new version meanwhile, which can be minutes on a bad network
             deadline += time.monotonic() - asked
             if answered > SERVER_ANSWERS:
@@ -211,7 +216,7 @@ def run(request: dict):
             print(f"{request['from']} is installed already", flush=True)
             start()
             try:
-                check(request["from"], request["server"])
+                check(request["from"], request["server"], request.get("token"))
             except UpdateError as e:
                 print(f"Check failed: {e!r}", flush=True)
                 # There is nothing to go back to
@@ -220,7 +225,7 @@ def run(request: dict):
         try:
             for leftover in ("new", "old"):
                 discard(beside(leftover))
-            while not answers(request["server"]):
+            while not refuses(request["server"]):
                 time.sleep(10)  # switched on again without internet, for example
             if abs(time.time() - request["asked_at"]) > REQUEST_SECONDS:
                 raise Expired
@@ -234,7 +239,7 @@ def run(request: dict):
         try:
             replace_with(beside("new"), aside=beside("old"))
             start()
-            check(version, request["server"])
+            check(version, request["server"], request.get("token"))
         except Exception as e:
             print(f"Check failed: {e!r}", flush=True)
             request["error"] = str(e) if isinstance(e, UpdateError) else type(e).__name__

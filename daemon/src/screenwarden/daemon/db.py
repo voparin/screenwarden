@@ -3,6 +3,10 @@ import threading
 from datetime import date, datetime, timedelta
 from typing import Optional
 
+from screenwarden.daemon.apps import Running
+
+MAX_OWN_NAMES = 50
+
 
 class Database:
     def __init__(self, path: str):
@@ -39,7 +43,9 @@ class Database:
                 date DATE NOT NULL,
                 name TEXT NOT NULL,
                 seconds INTEGER NOT NULL,
-                PRIMARY KEY (user, date, name)
+                -- Whoever pairs the computer next must not get to see these
+                pairing TEXT NOT NULL,
+                PRIMARY KEY (user, date, name, pairing)
             );
         """)
         with self._lock:
@@ -86,24 +92,30 @@ class Database:
             ).fetchone()
         return row["total_seconds"] if row else 0
 
-    def add_app_seconds(self, user: str, day: date, names: set[str], seconds: int):
+    def add_app_seconds(self, user: str, day: date, apps: Running, seconds: int, pairing: str):
+        key = (user, day.isoformat(), pairing)
         with self._lock:
+            before = {r["name"] for r in self._conn.execute(
+                "SELECT name FROM app_usage WHERE user = ? AND date = ? AND pairing = ?", key)}
+            # The child can think of any number of names, but not fill the list or the disk with them
+            new = sorted(apps.own - before)[:max(0, MAX_OWN_NAMES - len(before))]
+            names = apps.known | (apps.own & before) | set(new)
             self._conn.executemany(
-                """INSERT INTO app_usage (user, date, name, seconds) VALUES (?, ?, ?, ?)
-                   ON CONFLICT(user, date, name) DO UPDATE SET seconds = seconds + excluded.seconds""",
-                [(user, day.isoformat(), name, seconds) for name in names],
+                """INSERT INTO app_usage (user, date, pairing, name, seconds) VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(user, date, name, pairing) DO UPDATE SET seconds = seconds + excluded.seconds""",
+                [(*key, name, seconds) for name in names],
             )
             # As on the server
             self._conn.execute("DELETE FROM app_usage WHERE date < ?", ((day - timedelta(days=30)).isoformat(),))
             self._conn.commit()
 
-    def get_apps(self, user: str, day: date) -> list[dict]:
+    def get_apps(self, user: str, day: date, pairing: str) -> list[dict]:
         """The longest running first."""
         with self._lock:
             rows = self._conn.execute(
-                """SELECT name, seconds FROM app_usage WHERE user = ? AND date = ?
+                """SELECT name, seconds FROM app_usage WHERE user = ? AND date = ? AND pairing = ?
                    ORDER BY seconds DESC, name LIMIT 100""",
-                (user, day.isoformat()),
+                (user, day.isoformat(), pairing),
             ).fetchall()
         return [dict(r) for r in rows]
 

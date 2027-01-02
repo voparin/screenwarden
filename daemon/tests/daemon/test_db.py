@@ -1,5 +1,6 @@
 import pytest
 from datetime import date, datetime
+from screenwarden.daemon.apps import Running
 from screenwarden.daemon.db import Database
 
 
@@ -80,9 +81,19 @@ def test_get_usage_last_30_days(db):
 
 def test_apps_are_added_up_and_forgotten(db):
     day = date(2027, 1, 2)
-    db.add_app_seconds("alex", day, {"Firefox", "Paint"}, 30)
-    db.add_app_seconds("alex", day, {"Firefox"}, 30)
-    db.add_app_seconds("bea", day, {"Chess"}, 30)
-    assert db.get_apps("alex", day) == [{"name": "Firefox", "seconds": 60}, {"name": "Paint", "seconds": 30}]
-    db.add_app_seconds("bea", date(2027, 2, 2), set(), 30)
-    assert db.get_apps("alex", day) == []
+    db.add_app_seconds("alex", day, Running({"Firefox"}, {"Paint"}), 30, "p")
+    db.add_app_seconds("alex", day, Running({"Firefox"}), 30, "p")
+    db.add_app_seconds("bea", day, Running({"Chess"}), 30, "p")
+    assert db.get_apps("alex", day, "p") == [{"name": "Firefox", "seconds": 60}, {"name": "Paint", "seconds": 30}]
+    assert db.get_apps("alex", day, "another family") == []
+    db.add_app_seconds("bea", date(2027, 2, 2), Running(), 30, "p")
+    assert db.get_apps("alex", day, "p") == []
+
+
+def test_made_up_names_do_not_fill_the_list(db):
+    day = date(2027, 1, 2)
+    for n in range(100):
+        db.add_app_seconds("alex", day, Running(own={f"A{n}-{i}" for i in range(20)}), 30, "p")
+    db.add_app_seconds("alex", day, Running({"Firefox"}), 30, "p")
+    names = [app["name"] for app in db.get_apps("alex", day, "p")]
+    assert len(names) == 51 and "Firefox" in names

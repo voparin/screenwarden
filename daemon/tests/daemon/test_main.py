@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import screenwarden.daemon.main as daemon_main
+from screenwarden.daemon.apps import Running
 from screenwarden.daemon.cloud_sync import SyncResult
 from screenwarden.daemon.config import UserConfig
 from screenwarden.daemon.tracker import Tracker, TrackerState
@@ -269,7 +270,7 @@ def test_apps_go_to_the_cloud_and_never_stop_the_limit(tmp_path, tray_dir, broke
         patch.object(daemon_main, "_private_gid", return_value=-1),
         patch.object(daemon_main, "_admin_gid", return_value=-1),
         patch.object(daemon_main, "running_apps",
-                     side_effect=RuntimeError if broken else None, return_value={"Firefox"}),
+                     side_effect=RuntimeError if broken else None, return_value=Running({"Firefox"})),
         FakeTime(end=60).patch(),
         patch.object(daemon_main.SessionDetector, "is_active", return_value=True),
         patch.object(daemon_main.Enforcer, "send_desktop_notification"),
@@ -281,6 +282,6 @@ def test_apps_go_to_the_cloud_and_never_stop_the_limit(tmp_path, tray_dir, broke
     assert locks
     assert sent == ([[], []] if broken else [[{"name": "Firefox", "seconds": s}] for s in (30, 60)])
     status = json.loads((tmp_path / "status.json").read_text())
-    assert status["cloud_reached_at"] and bool(status["cloud_ok_at"]) != broken
+    assert bool(status["cloud_ok_at"]) != broken
     assert json.loads((tray_dir / "jakob.json").read_text())["apps"] == sent[-1]
     assert "apps" not in json.loads((tray_dir / "admin" / "jakob.json").read_text())
