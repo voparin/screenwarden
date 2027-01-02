@@ -11,9 +11,12 @@ logger = logging.getLogger(__name__)
 URL = "https://pypi.org/pypi/screenwarden/json"
 CACHE_SECONDS = 600
 RETRY_SECONDS = 30
+# Older knowledge does not count: that version may have been withdrawn
+STALE_SECONDS = 1200
 
 _lock = threading.Lock()
 _latest: str | None = None
+_known_at = 0.0
 _looked_up_at: float | None = None
 
 
@@ -25,20 +28,20 @@ def parse(version: str | None) -> tuple[int, ...] | None:
 
 
 def _look_up():
-    global _latest, _looked_up_at
+    global _latest, _known_at, _looked_up_at
     try:
         with urllib.request.urlopen(URL, timeout=10) as resp:
             version = json.load(resp)["info"]["version"]
         if parse(version) is None:
             raise ValueError(f"Unexpected version {version!r}")
-        _latest = version
+        _latest, _known_at = version, time.monotonic()
     except Exception as e:
         logger.warning("Could not look up the newest version: %r", e)
         _looked_up_at = time.monotonic() - CACHE_SECONDS + RETRY_SECONDS
 
 
 def latest() -> str | None:
-    """Never waits: looks it up in the background, and says what is known so far."""
+    """Never waits: looks it up in the background, and says what is known by now, or None."""
     global _looked_up_at
     with _lock:
         due = _looked_up_at is None or time.monotonic() - _looked_up_at > CACHE_SECONDS
@@ -46,7 +49,7 @@ def latest() -> str | None:
             _looked_up_at = time.monotonic()
     if due:
         threading.Thread(target=_look_up, daemon=True).start()
-    return _latest
+    return _latest if time.monotonic() - _known_at < STALE_SECONDS else None
 
 
 def newer_than(version: str | None) -> str | None:

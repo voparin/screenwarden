@@ -186,6 +186,8 @@ def test_newest_version_comes_from_pypi_and_is_kept(monkeypatch):
         waiting.clear()
     assert releases.newer_than("0.5.9") == "0.6.0"
     assert releases.newer_than("0.6.0") is None
+    monkeypatch.setattr(releases, "_known_at", releases.time.monotonic() - 1201)
+    assert releases.latest() is None, "it may have been withdrawn since"
 
 
 @pytest.mark.skipif(not os.getenv("TEST_POSTGRES_URL"), reason="CI only")

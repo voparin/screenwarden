@@ -43,8 +43,6 @@ stop_update() {
   if grep -qE '"phase": "(check|go back)"' /var/lib/screenwarden/update-request.json 2>/dev/null; then
     proven=
   fi
-  systemctl disable screenwarden-update 2>/dev/null || true
-  rm -f /etc/systemd/system/screenwarden-update.service /var/lib/screenwarden/update-request.json
   rm -rf "$VENV".{new,broken}
   if [[ -e "$VENV" && -n "$proven" ]]; then
     rm -rf "$VENV.old"
@@ -55,6 +53,10 @@ stop_update() {
     rm -rf "$VENV.broken"
     systemctl try-restart screenwarden 2>/dev/null || true
   fi
+  # Last, because it tells whether to go back: this may be interrupted and run again
+  rm -f /var/lib/screenwarden/update-request.json
+  systemctl disable screenwarden-update 2>/dev/null || true
+  rm -f /etc/systemd/system/screenwarden-update.service
 }
 
 # From here on neither the service nor the updater changes what this script does
