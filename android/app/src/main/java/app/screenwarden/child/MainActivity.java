@@ -33,6 +33,7 @@ public class MainActivity extends Activity {
     private TextView used;
     private TextView left;
     private TextView synced;
+    private TextView apps;
     private String offered;
 
     private final Runnable refresh = new Runnable() {
@@ -201,6 +202,7 @@ public class MainActivity extends Activity {
         });
         box.addView(now);
         synced = text("", 14);
+        apps = text("", 15);
         showToday();
     }
 
@@ -212,6 +214,12 @@ public class MainActivity extends Activity {
         left.setText(policy.limitMinutes == Policy.NO_LIMIT ? "Még nincs beállítva napi limit."
                 : "Mára maradt: " + Policy.minutes(policy.remaining(seconds, store.extra(day))));
         synced.setText(GuardService.syncStatus);
+        StringBuilder list = new StringBuilder();
+        for (Apps.App app : store.apps(day).sorted()) {
+            if (app.ms < 60_000) break;
+            list.append('\n').append(app.name).append(": ").append(app.ms / 60_000).append(" perc");
+        }
+        apps.setText(list.length() == 0 ? "" : "Mai alkalmazásaid (a szülőd is látja):" + list);
     }
 
     private void step(String label, boolean done, Intent intent) {

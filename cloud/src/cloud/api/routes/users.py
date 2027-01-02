@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from cloud.db.session import get_db
 from cloud.db.models import ChildUser, DailyUsageMirror, Command, ConfigMirror, Device
+from cloud.db.retention import oldest_app_day
 from cloud.api.auth import get_current_family_id
 from cloud.api.routes.children import get_child_for_family
 
@@ -78,6 +79,8 @@ def get_today(
         "extra_seconds": applied,
         "pending_extra_seconds": pending,
         "remaining_seconds": max(0, limit_sec - total) if cfg else None,
+        "apps": row.apps if row else None,
+        "current_app": user.current_app,
     }
 
 
@@ -95,7 +98,11 @@ def get_history(
         .limit(30)
         .all()
     )
-    return [{"date": str(r.date), "total_seconds": r.total_seconds} for r in rows]
+    oldest = oldest_app_day()
+    return [
+        {"date": str(r.date), "total_seconds": r.total_seconds, "apps": r.apps if r.date >= oldest else None}
+        for r in rows
+    ]
 
 
 class AssignRequest(BaseModel):

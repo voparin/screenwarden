@@ -71,6 +71,8 @@ class ChildUser(Base):
     username = Column(Text, nullable=False)
     # Who this is. Empty until the parent says so, if the device could not tell.
     child_id = Column(String, ForeignKey("children.id"), nullable=True)
+    # The name of the app in use at the last sync, if the device tells
+    current_app = Column(Text, nullable=True)
     device = relationship("Device", back_populates="child_users")
     usage_rows = relationship("DailyUsageMirror", back_populates="user")
     commands = relationship("Command", back_populates="user")
@@ -84,6 +86,8 @@ class DailyUsageMirror(Base):
     user_id = Column(String, ForeignKey("child_users.id"), nullable=False)
     date = Column(Date, nullable=False)
     total_seconds = Column(Integer, nullable=False, default=0)
+    # [{"name", "seconds"}], the longest first. Deleted after a while, see db/retention.py.
+    apps = Column(JSON(none_as_null=True), nullable=True)
     synced_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     user = relationship("ChildUser", back_populates="usage_rows")
 

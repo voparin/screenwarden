@@ -42,9 +42,11 @@ final class Store {
 
     long used(String day) { return prefs.getLong("used_" + day, 0); }
 
-    void setUsed(String day, long seconds) {
-        prefs.edit().putLong("used_" + day, seconds).apply();
+    void setUsed(String day, long seconds, Apps apps) {
+        prefs.edit().putLong("used_" + day, seconds).putString("apps_" + day, apps.json()).apply();
     }
+
+    Apps apps(String day) { return Apps.parse(prefs.getString("apps_" + day, "[]")); }
 
     long extra(String day) { return prefs.getLong("extra_" + day, 0); }
 
@@ -104,7 +106,8 @@ final class Store {
         SharedPreferences.Editor edit = prefs.edit();
         while (days.size() > KEPT_DAYS) {
             String day = days.pollFirst();
-            edit.remove("used_" + day).remove("extra_" + day).remove("synced_" + day);
+            edit.remove("used_" + day).remove("extra_" + day).remove("synced_" + day)
+                    .remove("apps_" + day);
         }
         edit.apply();
     }

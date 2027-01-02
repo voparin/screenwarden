@@ -62,6 +62,8 @@ public class GuardService extends Service {
 
     private String day;
     private long usedMs;
+    private Apps apps;
+    private String currentApp;
     private long savedSeconds;
     private long lastTick;
     private long lastSync;
@@ -150,12 +152,13 @@ public class GuardService extends Service {
         day = today;
         savedSeconds = store.used(today);
         usedMs = savedSeconds * 1000;
+        apps = store.apps(today);
     }
 
     private void save() {
         if (usedMs / 1000 != savedSeconds) {
             savedSeconds = usedMs / 1000;
-            store.setUsed(day, savedSeconds);
+            store.setUsed(day, savedSeconds, apps);
         }
     }
 
@@ -181,6 +184,9 @@ public class GuardService extends Service {
         long extra = store.extra(day);
         if (inUse && gap <= MAX_GAP_MS && policy.state(usedMs / 1000, extra) != Policy.State.LOCKED) {
             usedMs += gap;
+            countApp(gap);
+        } else {
+            currentApp = null;
         }
         long used = usedMs / 1000;
         if (!interactive || used - savedSeconds >= SAVE_SECONDS) save();
@@ -199,6 +205,16 @@ public class GuardService extends Service {
             sync(now);
         }
         if (interactive && !checkingUpdate && Updater.due()) checkUpdate();
+    }
+
+    private void countApp(long gap) {
+        String pkg = Foreground.allowed(this) ? foreground.app() : null;
+        if (pkg == null) {
+            currentApp = null;
+            return;
+        }
+        apps.add(pkg, apps.knows(pkg) ? null : foreground.name(pkg), gap);
+        currentApp = apps.name(pkg);
     }
 
     private void checkUpdate() {
@@ -285,12 +301,20 @@ public class GuardService extends Service {
         String sentDay = old != null ? old : day;
         long seconds = store.used(sentDay);
         Map<String, Long> acks = store.acks();
+        JSONArray report = null;
+        try {
+            if (Foreground.allowed(this)) report = store.apps(sentDay).report();
+        } catch (JSONException e) {
+            Log.e(TAG, "No app list", e);
+        }
+        JSONArray sentApps = report;
+        String app = currentApp;
         network.execute(() -> {
             JSONObject reply = null;
             boolean revoked = false;
             String problem = "Most nem érem el a szervert, hamarosan újra próbálom.";
             try {
-                reply = Api.sync(token, child, sentDay, seconds, acks);
+                reply = Api.sync(token, child, sentDay, seconds, acks, sentApps, app);
             } catch (Api.HttpError e) {
                 revoked = e.code == 401;
                 problem = e.code == 429 ? "Túl sok frissítés egymás után, várj egy percet."

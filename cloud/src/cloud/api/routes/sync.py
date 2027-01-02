@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from cloud import releases
+from cloud.db.retention import forget_old_apps, oldest_app_day
 from cloud.db.session import get_db
 from cloud.db.models import Device, ChildUser, DailyUsageMirror, Command, ConfigMirror
 from cloud.api.limiter import sync_limiter as limiter
@@ -11,11 +12,24 @@ from cloud.api.limiter import sync_limiter as limiter
 router = APIRouter()
 
 
+MAX_APPS = 100
+MAX_APP_NAME = 100
+
+
+class AppEntry(BaseModel):
+    name: str
+    seconds: int
+
+
 class UserSyncEntry(BaseModel):
     username: str
     date: str
     total_seconds: int
     last_sync_at: str
+    # Left out by devices that cannot tell. Too much is cut off and not refused,
+    # because a refused sync would also hold up extra time.
+    apps: Optional[List[AppEntry]] = None
+    current_app: Optional[str] = None
 
 
 class Ack(BaseModel):
@@ -40,6 +54,11 @@ class SyncRequest(BaseModel):
     acks: Optional[List[Ack]] = None
     client: Optional[Client] = None
     update_failed: Optional[UpdateFailed] = None
+
+
+def clean(apps: List[AppEntry]) -> list[dict]:
+    longest = sorted((a for a in apps if a.seconds > 0), key=lambda a: -a.seconds)[:MAX_APPS]
+    return [{"name": a.name[:MAX_APP_NAME], "seconds": min(a.seconds, 86400)} for a in longest]
 
 
 def get_device_from_token(
@@ -137,6 +156,9 @@ def sync(
                 total_seconds=entry.total_seconds,
             )
             db.add(usage)
+        user.current_app = entry.current_app[:MAX_APP_NAME] if entry.current_app else None
+        if entry.apps is not None and entry_date >= oldest_app_day():
+            usage.apps = clean(entry.apps)
 
         # Collect pending commands (not yet picked up)
         pending = db.query(Command).filter_by(user_id=user.id, picked_up_at=None).all()
@@ -159,6 +181,7 @@ def sync(
                 "grace_minutes": cfg.grace_minutes,
             }
 
+    forget_old_apps(db)
     reply = {"commands": commands_out, "config": config_out}
     if send_update:
         reply["update"] = {"id": device.update_id, "version": device.update_version}

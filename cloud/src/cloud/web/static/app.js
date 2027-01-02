@@ -104,6 +104,8 @@ function duration(seconds) {
 // The API sends UTC timestamps without a zone marker.
 const parseUtc = (text) => new Date(/(Z|[+-]\d\d:\d\d)$/.test(text) ? text : `${text}Z`);
 
+// The phone syncs every 30 seconds while its screen is on
+const IN_USE_MS = 75_000;
 const isOnline = (device) => device.last_seen_at && Date.now() - parseUtc(device.last_seen_at) < ONLINE_MS;
 
 function lastSeen(device) {
@@ -386,9 +388,17 @@ function childBlock(device, user) {
   if (today.pending_extra_seconds) extra.push(`${duration(today.pending_extra_seconds)} extra idő még úton van az eszközre.`);
   if (extra.length) block.append(el("p", { className: "muted", textContent: extra.join(" ") }));
 
+  const inUse = today.current_app && Date.now() - parseUtc(device.last_seen_at) < IN_USE_MS;
+  if (inUse) block.append(el("p", { textContent: `Most: ${today.current_app}` }));
+  const top = (today.apps ?? []).filter((app) => app.seconds >= 60).slice(0, 3);
+  if (top.length) {
+    block.append(el("p", { className: "muted", textContent: `Legtöbbet ma: ${top.map((app) => `${app.name} (${duration(app.seconds)})`).join(", ")}.` }));
+  }
+
   block.append(el("div", { className: "actions" },
     button("Extra idő", () => openGrant(user, who), "", who),
     button("Limit", () => openLimit(user, who), "", who),
+    today.apps ? button("Alkalmazások", () => openApps(user, who), "", who) : null,
     history,
     assign));
   return block;
@@ -498,6 +508,47 @@ async function openHistory(user, who) {
   }
 }
 
+// --- Apps --------------------------------------------------------------------
+
+const dayName = (day) => day.toLocaleDateString("hu-HU", { month: "short", day: "numeric", weekday: "short" });
+
+async function openApps(user, who) {
+  target = user;
+  const dialog = openDialog("#apps-dialog", who);
+  const select = $("#apps-day");
+  const body = $("#apps-body");
+  select.replaceChildren();
+  select.disabled = true;
+  body.replaceChildren(el("p", { className: "muted", textContent: "Betöltés…" }));
+  try {
+    const days = (await api("GET", `/users/${user.id}/history`)).filter((row) => row.apps);
+    if (target !== user) return;
+    select.replaceChildren(...days.map((row) =>
+      el("option", { value: row.date, textContent: dayName(new Date(`${row.date}T00:00`)) })));
+    select.disabled = !days.length;
+    select.onchange = () => body.replaceChildren(appsTable(days.find((row) => row.date === select.value)));
+    select.onchange();
+  } catch (error) {
+    if (target !== user) return;
+    body.replaceChildren();
+    showError(dialog, error instanceof ApiError ? error.message : GENERIC_ERROR);
+  }
+}
+
+function appsTable(day) {
+  if (!day?.apps.length) return el("p", { className: "muted", textContent: "Erről a napról nincs adat." });
+  const longest = day.apps[0].seconds;
+  const rows = day.apps.map((app) => {
+    const fill = el("span");
+    fill.style.width = `${(app.seconds / longest) * 100}%`;
+    return el("tr", {},
+      el("th", { scope: "row", className: "app", textContent: app.name }),
+      el("td", { className: "track" }, fill),
+      el("td", { className: "value", textContent: app.seconds < 60 ? "< 1 perc" : duration(app.seconds) }));
+  });
+  return el("table", {}, el("tbody", {}, ...rows));
+}
+
 function historyTable(rows) {
   const used = new Map(rows.map((row) => [row.date, row.total_seconds]));
   const now = new Date();
@@ -521,7 +572,7 @@ function historyTable(rows) {
       bar.append(fill);
     }
     body.append(el("tr", {},
-      el("th", { scope: "row", textContent: day.toLocaleDateString("hu-HU", { month: "short", day: "numeric", weekday: "short" }) }),
+      el("th", { scope: "row", textContent: dayName(day) }),
       bar,
       el("td", { className: "value", textContent: seconds == null ? "–" : duration(seconds) })));
   }
