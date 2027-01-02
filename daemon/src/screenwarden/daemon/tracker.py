@@ -26,10 +26,8 @@ class Tracker:
         self.seconds_left = 0
 
     def tick(self, active: bool, now: datetime, today: date):
-        if active:
-            self._db.add_usage_seconds(self._username, today, TICK_INTERVAL_SECONDS)
-        else:
-            self._db.save()
+        # Also writes when there is nothing to add: this tells whether it could be saved
+        self._db.add_usage_seconds(self._username, today, TICK_INTERVAL_SECONDS if active else 0)
 
         self.refresh(today)
 

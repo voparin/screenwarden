@@ -467,17 +467,31 @@ def test_the_warning_ends_once_the_version_works():
         assert updater.read(updater.RESULT_FILE) == {"id": "a", "error": left}
 
 
-@pytest.mark.parametrize("code, restarted", [(0, False), (1, True)])
-def test_the_service_restarts_even_if_the_installation_fails(tmp_path, monkeypatch, code, restarted):
-    monkeypatch.undo()
-    monkeypatch.setattr(updater, "VENV", tmp_path)
+def test_an_installation_that_fails_is_a_failed_update(venv, monkeypatch):
+    """And a full disk does not stop the way back, which frees it."""
     done = []
 
-    def run(command, check=False, **_):
-        done.append(command[0])
-        if check and code:
-            raise subprocess.CalledProcessError(code, command)
+    def start():
+        new = "new" in (venv.path / "bin/screenwarden").read_text()
+        full = (venv.opt / "screenwarden.broken").exists()
+        done.append("new" if new else "full" if full else "renewed")
+        if new or full:
+            raise updater.UpdateError("the new version did not start")
+
+    monkeypatch.setattr(updater, "start", start)
+    monkeypatch.setattr(updater, "restart", lambda: done.append("restart"))
+    updater.main()
+    assert done == ["new", "full", "restart", "renewed"]
+    assert outcome()["error"] == "the new version did not start"
+    assert venv.content().endswith("old\n")
+
+
+def test_start_tells_if_the_installation_failed(monkeypatch):
+    def run(command, check, **_):
+        assert check
+        raise subprocess.CalledProcessError(1, command)
 
     monkeypatch.setattr(updater.subprocess, "run", run)
-    updater.start()
-    assert ("systemctl" in done) == restarted
+    with pytest.raises(updater.UpdateError):
+        updater.start()
+    updater.restart()

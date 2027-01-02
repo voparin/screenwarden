@@ -255,3 +255,14 @@ def test_no_system_python_only_means_no_icon(desktops, capsys, monkeypatch):
     monkeypatch.setattr(cli.subprocess, "run", run)
     cli._start_trays(["alex"])
     assert "packages are missing" in capsys.readouterr().out
+
+
+def test_a_file_that_cannot_be_written_stays_as_it_was(tmp_path, monkeypatch):
+    path = tmp_path / "screenwarden.service"
+    cli._write(path, "old")
+    with monkeypatch.context() as m:
+        m.setattr(cli.os, "replace", lambda *_: (_ for _ in ()).throw(OSError("full")))
+        with pytest.raises(OSError):
+            cli._write(path, "new")
+    assert path.read_text() == "old" and list(tmp_path.iterdir()) == [path]
+    assert path.stat().st_mode & 0o777 == 0o644

@@ -148,8 +148,19 @@ def _pair(raw: dict, code: str):
     raw["dashboard"]["enabled"] = False
 
 
+def _write(path: Path, text: str):
+    """All of it or nothing: with a full disk the old one stays."""
+    new = path.with_name(path.name + ".new")
+    try:
+        new.write_text(text)
+        new.chmod(0o644)
+        os.replace(new, path)
+    finally:
+        new.unlink(missing_ok=True)
+
+
 def _start_service():
-    SERVICE_FILE.write_text(SYSTEMD_UNIT.format(exec_path=_daemon_path()))
+    _write(SERVICE_FILE, SYSTEMD_UNIT.format(exec_path=_daemon_path()))
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "enable", "--quiet", "screenwarden"], check=True)
     # Not "enable --now": that leaves a running daemon on the old settings
@@ -161,8 +172,7 @@ def _install_tray() -> bool:
     if not TRAY_AUTOSTART.parent.is_dir():
         return False  # no desktop on this computer
     tray = Path(__file__).resolve().parent.parent / "tray"
-    TRAY_AUTOSTART.write_text(TRAY_DESKTOP_ENTRY.format(tray=tray / "__main__.py", icon=tray / "icons" / "ok.svg"))
-    TRAY_AUTOSTART.chmod(0o644)
+    _write(TRAY_AUTOSTART, TRAY_DESKTOP_ENTRY.format(tray=tray / "__main__.py", icon=tray / "icons" / "ok.svg"))
     return True
 
 

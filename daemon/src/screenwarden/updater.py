@@ -145,11 +145,15 @@ def start():
                        check=True)
     except (OSError, subprocess.SubprocessError) as e:
         print(f"screenwarden install: {e}", flush=True)
-        # It writes files first, which a full disk prevents
-        try:
-            subprocess.run(["systemctl", "restart", "screenwarden"], timeout=120)
-        except (OSError, subprocess.SubprocessError) as e:
-            print(f"systemctl restart: {e}", flush=True)
+        raise UpdateError("the new version did not start")
+
+
+def restart():
+    """Only the service, for when a full disk keeps start() from writing its files."""
+    try:
+        subprocess.run(["systemctl", "restart", "screenwarden"], timeout=120, check=True)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"systemctl restart: {e}", flush=True)
 
 
 def refuses(server: str, token: str = NO_TOKEN) -> bool:
@@ -230,8 +234,8 @@ def run(request: dict):
         request["from"] = installed()
         if parse(request["from"]) >= parse(version):
             print(f"{request['from']} is installed already", flush=True)
-            start()
             try:
+                start()
                 check(request["from"], request["server"], request.get("token"))
             except UpdateError as e:
                 print(f"Check failed: {e!r}", flush=True)
@@ -266,13 +270,23 @@ def run(request: dict):
     if request["phase"] == "go back":
         # If this fails nothing is deleted, and systemd runs it again
         replace_with(beside("old"), aside=beside("broken"))
-        start()
+        renewed = True
+        try:
+            start()
+        except UpdateError:
+            renewed = False
+            restart()
         try:
             check(request["from"], server=None)
         except UpdateError:
             raise RuntimeError("the old version is not running yet")
         for leftover in ("new", "broken"):
             shutil.rmtree(beside(leftover), ignore_errors=True)
+        if not renewed:
+            try:
+                start()  # there is space now
+            except UpdateError:
+                pass  # it runs, and the next update or installation does this again
         raise UpdateError(request["error"])
 
     try:

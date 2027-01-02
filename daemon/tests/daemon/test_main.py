@@ -410,10 +410,10 @@ def test_an_old_day_that_stays_does_not_hold_up_today(tmp_path):
     assert [call.kwargs["today"] for call in sync.call_args_list] == [old, today, old, today]
 
 
-@pytest.mark.parametrize("full, broken, works", [
-    (True, False, False), (False, True, False), (False, False, True),
+@pytest.mark.parametrize("full, broken, active, works", [
+    (True, False, True, False), (True, False, False, False), (False, True, True, False), (False, False, True, True),
 ])
-def test_the_lock_comes_even_with_a_full_disk_or_an_error(tmp_path, full, broken, works):
+def test_the_lock_comes_even_with_a_full_disk_or_an_error(tmp_path, full, broken, active, works):
     config_path = tmp_path / "config.yaml"
     limits = "{daily_limit_minutes: 1, warning_minutes: 0, grace_minutes: 0}"
     config_path.write_text(f"users: {{bea: {limits}, jakob: {limits}}}\n")
@@ -426,7 +426,7 @@ def test_the_lock_comes_even_with_a_full_disk_or_an_error(tmp_path, full, broken
     def is_active(detector):
         if broken and detector._username == "bea":
             raise OSError("broken")
-        return True
+        return active
 
     with (
         patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
@@ -441,6 +441,6 @@ def test_the_lock_comes_even_with_a_full_disk_or_an_error(tmp_path, full, broken
         pytest.raises(StopLoop),
     ):
         daemon_main.run()
-    assert lock.called
+    assert lock.called == active
     # If not, an update to this version is taken back
     assert json.loads((tmp_path / "status.json").read_text())["limits_work"] == works
