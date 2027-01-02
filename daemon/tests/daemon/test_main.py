@@ -442,5 +442,5 @@ def test_the_lock_comes_even_with_a_full_disk_or_an_error(tmp_path, full, broken
     ):
         daemon_main.run()
     assert lock.called
-    # Without it, an update to this version is taken back
-    assert (tmp_path / "status.json").exists() == works
+    # If not, an update to this version is taken back
+    assert json.loads((tmp_path / "status.json").read_text())["limits_work"] == works

@@ -140,6 +140,7 @@ def test_a_bad_code_still_leaves_a_working_limit(computer, capsys):
 @pytest.mark.parametrize("status, message", [
     (None, "did not start"),
     ({"cloud_ok_at": None}, "did not answer yet"),
+    ({"cloud_ok_at": 1.0, "limits_work": False}, "Is the disk full?"),
 ])
 def test_does_not_claim_success_when_something_is_down(computer, capsys, status, message):
     computer.status = status

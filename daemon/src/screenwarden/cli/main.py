@@ -257,6 +257,10 @@ def _report(status: dict | None, paired: bool) -> bool:
     if status is None:
         print("[!!] The service did not start. See: sudo journalctl -u screenwarden")
         return False
+    if not status.get("limits_work", True):
+        print("[!!] The time used cannot be counted or saved. Is the disk full? See:")
+        print("     sudo journalctl -u screenwarden")
+        return False
     for name, user in status["users"].items():
         print(f"[ok] Watching {name}, limit {user['daily_limit_minutes']} minutes a day")
     if not paired:

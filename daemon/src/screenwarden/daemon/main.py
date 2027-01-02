@@ -262,9 +262,7 @@ def run():
                 except Exception:
                     logger.exception("Could not delete old app lists")
 
-            # The installer and the updater take it as proof that this version works
-            if limits_work:
-                _write_status(trackers, db, today, cloud_ok_at)
+            _write_status(trackers, db, today, cloud_ok_at, limits_work)
             _write_tray_statuses(trackers, db, today, config.cloud.api_url if cloud else None,
                                  pairing if cloud and not revoked else None, newer_version)
 
@@ -304,13 +302,15 @@ def _unsynced_day(db: Database, today: date, pairing: str) -> date | None:
         return None
 
 
-def _write_status(trackers: dict[str, Tracker], db: Database, today: date, cloud_ok_at: float | None):
+def _write_status(trackers: dict[str, Tracker], db: Database, today: date, cloud_ok_at: float | None,
+                  limits_work: bool):
     """What the installer reads to tell whether everything works. Root only."""
     status = {
         "version": VERSION,
         "pid": os.getpid(),
         "updated_at": time.time(),
         "cloud_ok_at": cloud_ok_at,
+        "limits_work": limits_work,
         "users": {
             username: {
                 "state": tracker.state.name,

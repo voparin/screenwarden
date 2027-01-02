@@ -165,6 +165,8 @@ def check(version: str, server: str | None, token: str | None = None):
     """Returns once one process of this version went through its loop twice, and reached the server if given.
 
     Without internet it waits: the limits work, and that is not the new version's fault.
+    Without a server this is the way back, where running is enough: a full disk keeps the
+    limits from working too, and only getting to the end frees it.
     """
     last = None
     looped = False
@@ -173,6 +175,8 @@ def check(version: str, server: str | None, token: str | None = None):
     deadline = time.monotonic() + START_TIMEOUT_SECONDS
     while time.monotonic() < deadline and crashes <= CRASHES:
         status = read(STATUS_FILE)
+        if server and not status.get("limits_work", True):
+            status = {}
         if status.get("version") == version and "pid" in status and "updated_at" in status:
             if last is None or last["pid"] != status["pid"]:
                 crashes += last is not None

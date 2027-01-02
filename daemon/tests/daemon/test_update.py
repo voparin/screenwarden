@@ -415,7 +415,7 @@ def test_check_wants_two_rounds_of_one_process_and_the_server(monkeypatch):
         while rounds and clock[0] >= rounds[0][0]:
             updater.STATUS_FILE.write_text(json.dumps(rounds.pop(0)[1]))
 
-    def run(*statuses, server=None, online_from=0, probe_takes=0, token=None):
+    def run(*statuses, server=None, online_from=0, probe_takes=0, token=None, **more):
         """What is wrong with (when, version, pid, cloud_ok_at) statuses."""
         updater.STATUS_FILE.unlink(missing_ok=True)
         clock[0] = 0
@@ -426,7 +426,7 @@ def test_check_wants_two_rounds_of_one_process_and_the_server(monkeypatch):
 
         monkeypatch.setattr(updater, "refuses", refuses)
         # The computer's own clock runs backwards here
-        rounds[:] = [(at, {"version": v, "pid": pid, "updated_at": 50000 - at, "cloud_ok_at": ok})
+        rounds[:] = [(at, {"version": v, "pid": pid, "updated_at": 50000 - at, "cloud_ok_at": ok, **more})
                      for at, v, pid, ok in statuses]
         try:
             updater.check("0.6.0", server, token)
@@ -445,6 +445,8 @@ def test_check_wants_two_rounds_of_one_process_and_the_server(monkeypatch):
     assert run(*alive, server="x", token="good") == no_server, "it cannot sign in, and the old one could"
     assert run(*alive, server="x", token="old") is None, "disconnected, so nobody can"
     assert run(*good, (95, "0.6.0", 2, 9), server="x") is None
+    assert run(*alive[:9], (305, "0.6.0", 2, 9), server="x", limits_work=False) == no_start
+    assert run(*good, limits_work=False) is None, "the way back"
     # Hours without internet are not its fault
     assert run(*alive[:600], (18030, "0.6.0", 2, 9), server="x", online_from=18000) is None
     assert run(*alive, server="x", online_from=18000) == no_server
