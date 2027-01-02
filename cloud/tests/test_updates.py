@@ -114,6 +114,18 @@ def test_an_update_lasts_until_the_version_is_told(parent):
     assert parent.device()["version"] == "0.5.0" and parent.device()["update"]
 
 
+def test_a_withdrawn_version_is_not_sent(parent, monkeypatch):
+    parent.sync()
+    parent.update()
+    monkeypatch.setattr(releases, "latest", lambda: None)  # the server has just started
+    assert "update" not in parent.sync()
+    monkeypatch.setattr(releases, "latest", lambda: "0.10.1")
+    assert parent.sync()["update"]["version"] == "0.10.1"
+    monkeypatch.setattr(releases, "latest", lambda: "0.5.0")
+    assert "update" not in parent.sync()
+    assert parent.device()["update"] is None
+
+
 def test_other_families_cannot_update_it(parent, client):
     parent.sync()
     r = client.post("/auth/signup", json={"email": "x@test.com", "password": "pass-word-123"})

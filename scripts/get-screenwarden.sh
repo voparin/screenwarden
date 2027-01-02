@@ -17,6 +17,7 @@ VENV=/opt/screenwarden
 BIN_DIR=/usr/local/bin
 CONFIG=/etc/screenwarden/config.yaml
 UNIT=/etc/systemd/system/screenwarden.service
+HOLD=/run/screenwarden/no-update
 # Other package managers may be busy, such as Ubuntu's automatic updates
 APT_OPTIONS=(-q -o DPkg::Lock::Timeout=120)
 # What pip installs; can point to a local wheel for testing
@@ -46,8 +47,8 @@ stop_update() {
 
 uninstall() {
   log "Uninstalling screenwarden..."
-  stop_update
   systemctl disable --now screenwarden 2>/dev/null || true
+  stop_update
   pkill -f "^/usr/bin/python3 -I $VENV/lib/.*/tray/__main__\.py" || true
   remove_system_package
 
@@ -152,6 +153,10 @@ main() {
 
   log "Checking Python..."
   check_python
+  # The service must not start the update again while this works
+  mkdir -p /run/screenwarden
+  touch "$HOLD"
+  trap 'rm -f "$HOLD"' EXIT
   stop_update
   install_package
   install_tray_packages

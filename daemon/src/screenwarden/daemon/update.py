@@ -1,7 +1,6 @@
 """Starts the update the parent asked for, and tells how it went. See updater.py."""
 import logging
 import re
-import shutil
 import subprocess
 import sys
 from importlib.metadata import version
@@ -18,6 +17,8 @@ UNIT = "screenwarden-update.service"
 UNIT_FILE = Path("/etc/systemd/system") / UNIT
 # Outside the environment, which gets replaced
 UPDATER_COPY = Path("/var/lib/screenwarden/updater.py")
+# The installer puts this here while it works
+HOLD_FILE = Path("/run/screenwarden/no-update")
 
 # Apart from the daemon's own unit, so that restarting that does not stop it
 UNIT_TEXT = """\
@@ -63,8 +64,11 @@ class Updates:
         """Each request is tried once. The cloud repeats it until it hears how it went."""
         if not wanted or updater.read(updater.RESULT_FILE).get("id") == wanted["id"]:
             return
+        if HOLD_FILE.exists():
+            return
         if self.running():
-            return  # systemd takes care of it
+            _systemctl("start", "--no-block", UNIT)  # changes nothing if it is at work
+            return
         try:
             self._start(wanted["id"], wanted["version"])
         except Exception as e:
@@ -82,9 +86,9 @@ class Updates:
         if not re.fullmatch(r"\d{1,5}(\.\d{1,5}){1,3}", target) or _parse(target) <= _parse(VERSION):
             raise updater.UpdateError("not a newer version")
         logger.info("Updating to %s", target)
-        shutil.copyfile(updater.__file__, UPDATER_COPY)
-        UNIT_FILE.write_text(UNIT_TEXT.format(
-            request=updater.REQUEST_FILE, python=Path(sys.executable).resolve(), updater=UPDATER_COPY))
+        updater.write_text(UPDATER_COPY, Path(updater.__file__).read_text())
+        updater.write_text(UNIT_FILE, UNIT_TEXT.format(
+            request=updater.REQUEST_FILE, python=Path(sys.executable).resolve(), updater=UPDATER_COPY), 0o644)
         _systemctl("daemon-reload")
         _systemctl("enable", "--quiet", UNIT)
         updater.write(updater.REQUEST_FILE, {"id": update_id, "version": target})

@@ -305,6 +305,7 @@ const UPDATE_ERRORS = {
   "the download took too long": "túl sokáig tartott a letöltés",
   "the new version could not be downloaded or installed": "nem sikerült letölteni vagy telepíteni az új verziót",
   "the new version did not start": "az új verzió nem indult el",
+  "the new version did not reach the server": "az új verzió nem érte el a szervert",
   "the update could not be started": "nem sikerült elindítani a frissítést",
   "not installed with the installer": "a programot nem a telepítő paranccsal telepítették",
   "not a newer version": "ez a verzió nem újabb a mostaninál",

@@ -23,6 +23,8 @@ REQUEST_FILE = Path("/var/lib/screenwarden/update-request.json")
 RESULT_FILE = Path("/var/lib/screenwarden/update-result.json")
 # The daemon writes its status twice a minute
 START_TIMEOUT_SECONDS = 90
+# The free server may have to wake up first
+CLOUD_TIMEOUT_SECONDS = 300
 
 
 class UpdateError(Exception):
@@ -33,14 +35,24 @@ def beside(suffix: str) -> Path:
     return VENV.with_name(f"{VENV.name}.{suffix}")
 
 
-def write(path: Path, data: dict):
+def write_text(path: Path, text: str, mode: int = 0o600):
+    """All of it or nothing, also when the power goes."""
     new = path.with_name(path.name + ".new")
-    fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     with os.fdopen(fd, "w") as f:
-        json.dump(data, f)
+        f.write(text)
         f.flush()
         os.fsync(f.fileno())
     os.replace(new, path)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def write(path: Path, data: dict):
+    write_text(path, json.dumps(data))
 
 
 def read(path: Path) -> dict:
@@ -97,19 +109,24 @@ def start():
         print(f"screenwarden install: {e}", flush=True)
 
 
-def works(version: str) -> bool:
-    """True once one process of this version went through its loop twice."""
+def check(version: str, cloud: bool):
+    """Returns once one process of this version went through its loop twice, and reached the cloud if asked."""
     first = None
-    deadline = time.monotonic() + START_TIMEOUT_SECONDS
-    while time.monotonic() < deadline:
+    looped = False
+    started = time.monotonic()
+    while time.monotonic() - started < (CLOUD_TIMEOUT_SECONDS if looped else START_TIMEOUT_SECONDS):
         status = read(STATUS_FILE)
         if status.get("version") == version and "pid" in status and "updated_at" in status:
             if first is None or first["pid"] != status["pid"]:
-                first = status
-            elif status["updated_at"] > first["updated_at"]:
-                return True
+                first, looped = status, False
+            # Not "later": the clock may be set back meanwhile
+            elif status["updated_at"] != first["updated_at"]:
+                looped = True
+            if looped and (status.get("cloud_ok_at") or not cloud):
+                return
         time.sleep(1)
-    return False
+    # Without the cloud the parent could not even send the next update
+    raise UpdateError("the new version did not reach the server" if looped else "the new version did not start")
 
 
 def run(request: dict):
@@ -128,17 +145,20 @@ def run(request: dict):
         except BaseException:
             shutil.rmtree(beside("new"), ignore_errors=True)
             raise
+        request["cloud"] = bool(read(STATUS_FILE).get("cloud_ok_at"))
         phase("check")
 
     if request["phase"] == "check":
         try:
             replace_with(beside("new"), aside=beside("old"))
             start()
-            ok = works(version)
+            check(version, request["cloud"])
         except Exception as e:
             print(f"Check failed: {e!r}", flush=True)
-            ok = False
-        phase("keep" if ok else "go back")
+            request["error"] = str(e) if isinstance(e, UpdateError) else type(e).__name__
+            phase("go back")
+        else:
+            phase("keep")
 
     if request["phase"] == "go back":
         # If this fails nothing is deleted, and systemd runs it again
@@ -146,7 +166,7 @@ def run(request: dict):
         start()
         for leftover in ("new", "broken"):
             shutil.rmtree(beside(leftover), ignore_errors=True)
-        raise UpdateError("the new version did not start")
+        raise UpdateError(request["error"])
 
     shutil.rmtree(beside("old"), ignore_errors=True)
 
@@ -154,6 +174,7 @@ def run(request: dict):
 def main():
     request = read(REQUEST_FILE)
     if not request:
+        REQUEST_FILE.unlink(missing_ok=True)  # unreadable: the cloud asks again
         return
     result = {"id": request["id"], "error": None}
     if read(RESULT_FILE).get("id") != request["id"]:

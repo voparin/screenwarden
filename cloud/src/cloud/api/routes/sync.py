@@ -77,6 +77,15 @@ def sync(
         have = releases.parse(device.version)
         if failed or (have and have >= releases.parse(device.update_version)):
             device.update_id = device.update_version = device.update_requested_at = None
+    send_update = device.update_id is not None
+    if send_update and body.client:
+        # Not started yet, maybe asked for days ago: that version may have been withdrawn since
+        newest = releases.latest()
+        if newest:
+            device.update_version = newest
+            if not releases.newer_than(device.version):
+                device.update_id = device.update_version = device.update_requested_at = None
+        send_update = device.update_id is not None and newest is not None
 
     if body.acks:
         applied = {ack.id: ack.applied_at for ack in body.acks}
@@ -148,7 +157,7 @@ def sync(
             }
 
     reply = {"commands": commands_out, "config": config_out}
-    if device.update_id:
+    if send_update:
         reply["update"] = {"id": device.update_id, "version": device.update_version}
     db.commit()
     return reply
