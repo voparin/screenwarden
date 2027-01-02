@@ -6,14 +6,16 @@ the login, and three that read.
 """
 import base64
 import hashlib
+import http.client
 import json
 import logging
 import os
 import secrets
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -34,6 +36,7 @@ LOGIN_SECONDS = 3600
 TIMEOUT_SECONDS = 10
 MAX_ANSWER = 5_000_000
 MAX_CONSOLES = 5
+NOTHING_READ = {"read_at": None, "updated_at": None, "players": {}, "days": {}, "week": None, "stops": False, "extra": None}
 DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 
@@ -89,7 +92,7 @@ def _request(method: str, url: str, headers: dict, body: bytes | None = None) ->
             answer = json.loads(response.read(MAX_ANSWER))
     except urllib.error.HTTPError as e:
         raise NintendoError(_refusal(e)) from None
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, http.client.HTTPException) as e:
         logger.warning("No usable answer from Nintendo: %s", type(e).__name__)
         raise NintendoError("unreachable") from None
     if not isinstance(answer, dict):
@@ -100,7 +103,7 @@ def _request(method: str, url: str, headers: dict, body: bytes | None = None) ->
 def _refusal(error: urllib.error.HTTPError) -> str:
     try:
         text = error.read(10_000).decode(errors="replace").lower()
-    except OSError:
+    except (OSError, http.client.HTTPException):
         text = ""
     logger.warning("Nintendo answered HTTP %d", error.code)
     if "invalid_grant" in text:
@@ -185,8 +188,11 @@ def _clock(value) -> int | None:
     return None if hour is None or minute is None else hour * 60 + minute
 
 
-def read_consoles(token: str, zone: str) -> list[dict]:
-    """Every console of the parent, with only what the page shows. Raises NintendoError."""
+def read_consoles(token: str, zone: str, before: list[dict] | None = None) -> list[dict]:
+    """Every console of the parent, with only what the page shows. Raises NintendoError.
+
+    One console that cannot be read does not hide the others: it has an error, and its data from before.
+    """
     access = _request("POST", f"{ACCOUNTS}/api/token", {"Content-Type": "application/json"}, json.dumps({
         "client_id": CLIENT_ID, "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer-session-token",
         "session_token": token}).encode()).get("id_token")
@@ -207,20 +213,26 @@ def read_consoles(token: str, zone: str) -> list[dict]:
     devices = read("/v3/actions/user/fetchOwnedDevices")
     if not isinstance(devices.get("ownedDevices"), list):
         raise NintendoError("unexpected")
+    known = {console["id"]: console for console in before or []}
     consoles = []
     for device in _rows(devices, "ownedDevices")[:MAX_CONSOLES]:
         if not isinstance(device.get("deviceId"), str):
             continue
-        console = device["deviceId"]
-        summaries = read("/v2/actions/playSummary/fetchDailySummaries", deviceId=console)
-        settings = read("/v3/actions/parentalControlSetting/fetchParentalControlSetting", deviceId=console)
-        if not isinstance(summaries.get("dailySummaries"), list):
-            raise NintendoError("unexpected")
-        consoles.append({
-            "id": console, "name": _text(device.get("label"), "Nintendo Switch"),
-            "updated_at": _minutes(summaries.get("lastUpdatedAt")),
-            **_played(_rows(summaries, "dailySummaries")), **_rules(settings),
-        })
+        identity = device["deviceId"]
+        console = {**known.get(identity, NOTHING_READ), "id": identity,
+                   "name": _text(device.get("label"), "Nintendo Switch"), "error": None}
+        try:
+            summaries = read("/v2/actions/playSummary/fetchDailySummaries", deviceId=identity)
+            settings = read("/v3/actions/parentalControlSetting/fetchParentalControlSetting", deviceId=identity)
+            if not isinstance(summaries.get("dailySummaries"), list):
+                raise NintendoError("unexpected")
+            console.update(read_at=int(time.time()), updated_at=_minutes(summaries.get("lastUpdatedAt")),
+                           **_played(_rows(summaries, "dailySummaries")), **_rules(settings))
+        except NintendoError as e:
+            if e.code not in ("unexpected", "unreachable"):
+                raise  # true for all of them
+            console["error"] = e.code
+        consoles.append(console)
     return consoles
 
 
@@ -273,31 +285,35 @@ def _rules(settings: dict) -> dict:
 
 @dataclass
 class Today:
-    """What one console's data means at a moment. The extra time is for the day it was read."""
+    """What one console's data means at a moment."""
     minutes: int
     limit: int | None
     bedtime: int | None
     remaining: int | None
 
 
-def today(console: dict, now: datetime, read_at: datetime) -> Today:
+def today(console: dict, now: datetime) -> Today | None:
+    """None if nothing was read today: then nobody knows what was played."""
+    if console["read_at"] is None:
+        return None
+    read_on = datetime.fromtimestamp(console["read_at"], now.tzinfo).date()
+    if read_on != now.date():
+        return None
     limit, evening, morning = console["week"][now.weekday()]
-    extra = console["extra"] if read_at.date() == now.date() else {"minutes": 0, "unlimited": False, "bedtime": None}
+    extra = console["extra"]
     played = (console["days"].get(now.date().isoformat()) or {}).get("minutes") or 0
     if limit is not None:
         limit = None if extra["unlimited"] else limit + extra["minutes"]
     if evening is not None and extra["bedtime"] is not None:
         evening = extra["bedtime"]
+    minute = now.hour * 60 + now.minute
     bounds = [] if limit is None else [max(0, limit - played)]
+    last_night = console["week"][(now - timedelta(days=1)).weekday()]
+    if last_night[1] is not None and minute < (last_night[2] or 0):
+        # Still the night that began yesterday. Nintendo does not say if its bedtime was moved.
+        if last_night[1] > last_night[2]:
+            return Today(played, limit, last_night[1], None)
+        return Today(played, limit, last_night[1], max(0, min([*bounds, last_night[1] - minute])))
     if evening is not None:
-        bounds.append(_until_bedtime(now.hour * 60 + now.minute, evening, morning or 0))
-    return Today(played, limit, evening, min(bounds) if bounds else None)
-
-
-def _until_bedtime(minute: int, evening: int, morning: int) -> int:
-    """0 between bedtime and morning."""
-    if evening <= morning:  # moved past midnight
-        evening += 24 * 60
-    if minute < morning:
-        minute += 24 * 60
-    return max(0, evening - minute)
+        bounds.append(evening + (24 * 60 if evening <= (morning or 0) else 0) - minute)
+    return Today(played, limit, evening, max(0, min(bounds)) if bounds else None)

@@ -1,3 +1,4 @@
+import http.client
 import io
 import json
 import urllib.error
@@ -240,27 +241,74 @@ def test_needs_a_login(client, fake):
     assert client.get("/nintendo").status_code in (401, 403)
 
 
-NO_EXTRA = {"minutes": 0, "unlimited": False, "bedtime": None}
-
-
 @pytest.mark.parametrize("rule, extra, at, expected", [
     ([120, 1200, 480], {}, (18, 0), (120, 1200, 45)),
     ([120, 1200, 480], {"minutes": 30}, (18, 0), (150, 1200, 75)),
     ([120, 1200, 480], {"unlimited": True}, (18, 0), (None, 1200, 120)),
     ([300, 1200, 480], {"bedtime": 1260}, (19, 30), (300, 1260, 90)),
+    ([300, 1200, 480], {"bedtime": 30}, (23, 50), (300, 30, 40)),
     ([300, 1200, 480], {}, (21, 0), (300, 1200, 0)),
-    ([300, 1200, 480], {}, (7, 0), (300, 1200, 0)),
+    # It may have been moved past midnight yesterday, which nobody can tell now
+    ([300, 1200, 480], {}, (0, 10), (300, 1200, None)),
     ([None, None, None], {}, (18, 0), (None, None, None)),
     ([60, None, None], {}, (18, 0), (60, None, 0)),
     ([None, 30, 480], {}, (23, 0), (None, 30, 90)),
+    ([None, 30, 480], {}, (0, 10), (None, 30, 20)),
+    ([None, 30, 480], {}, (1, 0), (None, 30, 0)),
+    ([80, 30, 480], {}, (0, 10), (80, 30, 5)),
 ])
 def test_what_is_left(rule, extra, at, expected):
-    console = {"week": [rule] * 7, "extra": {**NO_EXTRA, **extra}, "days": {"2027-01-02": {"minutes": 75, "players": {}}}}
-    now = datetime(2027, 1, 2, *at)
-    state = nintendo.today(console, now, now)
+    now = datetime(2027, 1, 2, *at, tzinfo=ZoneInfo(ZONE))
+    console = {"week": [rule] * 7, "extra": {"minutes": 0, "unlimited": False, "bedtime": None, **extra}, "read_at": now.timestamp(),
+               "days": {"2027-01-02": {"minutes": 75, "players": {}}}}
+    state = nintendo.today(console, now)
     assert (state.limit, state.bedtime, state.remaining) == expected
-    if extra.get("minutes"):  # only for the day it was given
-        assert nintendo.today(console, now, now - timedelta(days=1)).limit == 120
+    assert nintendo.today(console, now + timedelta(days=1)) is None
+
+
+def test_data_from_yesterday_says_nothing_about_today(client, parent, fake, db_session):
+    connect(client, parent)
+    show(client, parent)
+    account = db_session.query(NintendoAccount).one()
+    account.consoles = [{**account.consoles[0], "read_at": account.consoles[0]["read_at"] - 86400}]
+    db_session.commit()
+    console, = show(client, parent)["consoles"]
+    assert console["minutes"] is console["remaining_minutes"] is console["players"][0]["minutes"] is None
+
+
+def test_nothing_read_yet_is_not_an_account_without_consoles(client, parent, fake, db_session):
+    connect(client, parent)
+    db_session.query(NintendoAccount).one().ask_at = datetime(2100, 1, 1)
+    db_session.commit()
+    answer = show(client, parent)
+    assert (answer["pending"], answer["consoles"]) == (True, [])
+    connect(client, parent)
+    fake.replies["/v3/actions/user/fetchOwnedDevices"] = {"ownedDevices": []}
+    answer = show(client, parent)
+    assert (answer["pending"], answer["consoles"]) == (False, [])
+
+
+@pytest.mark.parametrize("read_before", [True, False])
+def test_one_broken_console_does_not_hide_the_others(client, parent, fake, monkeypatch, db_session, read_before):
+    fake.replies["/v3/actions/user/fetchOwnedDevices"]["ownedDevices"].append({"deviceId": "D2", "label": "Lite"})
+    connect(client, parent)
+    if read_before:
+        show(client, parent)
+        db_session.query(NintendoAccount).one().ask_at = None
+        db_session.commit()
+    real = fake.open
+
+    def open_(request, timeout):
+        if "deviceId=D2" in request.full_url:
+            raise http.client.IncompleteRead(b"")
+        return real(request, timeout)
+
+    monkeypatch.setattr(fake, "open", open_)
+    answer = show(client, parent)
+    assert answer["error"] is None
+    good, bad = answer["consoles"]
+    assert (good["minutes"], good["error"], bad["error"]) == (110, None, "unreachable")
+    assert bad["minutes"] == (110 if read_before else None)
 
 
 def test_limits_by_weekday():

@@ -44,7 +44,8 @@ def _need_key():
 
 
 def _account(family_id: str, db: Session) -> NintendoAccount:
-    account = db.query(NintendoAccount).filter_by(family_id=family_id).first()
+    # Locked, because all assignments are written back together
+    account = db.query(NintendoAccount).filter_by(family_id=family_id).with_for_update().first()
     if not account:
         raise HTTPException(status_code=404, detail="Nintendo is not connected")
     return account
@@ -125,6 +126,8 @@ def get_nintendo(
         "available": nintendo.available(),
         "connected": True,
         "error": account.error,
+        # Another page is asking right now, or the server restarted meanwhile
+        "pending": account.consoles is None and account.error is None,
         "consoles": [_shown(console, account, zone) for console in account.consoles or []],
     }
 
@@ -135,12 +138,12 @@ def _refresh(account: NintendoAccount, zone: str, db: Session):
     # Of several pages open at once only one asks
     mine = db.query(NintendoAccount).filter(NintendoAccount.id == account.id, due).update(
         {NintendoAccount.ask_at: now + ASK_AGAIN}, synchronize_session=False)
-    account_id, token = account.id, account.token
+    account_id, token, before = account.id, account.token, account.consoles
     db.commit()  # also gives the connection back while Nintendo takes its time
     if not mine:
         return
     try:
-        consoles = nintendo.read_consoles(nintendo.decrypt(token)["token"], zone)
+        consoles = nintendo.read_consoles(nintendo.decrypt(token)["token"], zone, before)
         changes = {NintendoAccount.consoles: consoles, NintendoAccount.read_at: _now(), NintendoAccount.error: None}
     except InvalidToken:  # another key than it was stored with
         changes = {NintendoAccount.error: "expired"}
@@ -156,20 +159,22 @@ def _refresh(account: NintendoAccount, zone: str, db: Session):
 
 def _shown(console: dict, account: NintendoAccount, zone) -> dict:
     now = datetime.now(zone)
-    read_at = account.read_at.replace(tzinfo=timezone.utc).astimezone(zone)
-    state = nintendo.today(console, now, read_at)
+    state = nintendo.today(console, now)
     played = (console["days"].get(now.date().isoformat()) or {}).get("players", {})
     players = [{
         "id": identity, "name": name, "child_id": account.children.get(identity),
-        "minutes": played.get(identity, {}).get("minutes", 0), "games": played.get(identity, {}).get("games", []),
+        "minutes": played.get(identity, {}).get("minutes", 0) if state else None, "games": played.get(identity, {}).get("games", []),
     } for identity, name in console["players"].items()]
     return {
         "id": console["id"], "name": console["name"],
-        "minutes": state.minutes,
+        "error": console["error"],
+        # None: not known, because nothing was read today
+        "minutes": state.minutes if state else None,
         # Nintendo does not say who played these
-        "unknown_minutes": max(0, state.minutes - sum(player["minutes"] for player in players)),
-        "limit_minutes": state.limit, "remaining_minutes": state.remaining, "bedtime": state.bedtime,
+        "unknown_minutes": max(0, state.minutes - sum(player["minutes"] for player in players)) if state else None,
+        "limit_minutes": state and state.limit, "remaining_minutes": state and state.remaining,
+        "bedtime": state and state.bedtime,
         "stops": console["stops"],
         "updated_at": console["updated_at"],
-        "players": sorted(players, key=lambda player: (-player["minutes"], player["name"])),
+        "players": sorted(players, key=lambda player: (-(player["minutes"] or 0), player["name"])),
     }

@@ -455,6 +455,9 @@ const clock = (count) => `${Math.floor(count / 60) % 24}:${String(count % 60).pa
 // The limit counts for the whole console, whoever plays
 function consoleLines(console) {
   const lines = [];
+  if (console.minutes == null) {
+    return el("p", { className: "warning", textContent: `A mai adatokat nem ismerjük. ${NINTENDO_ERRORS[console.error ?? nintendo.error] ?? "Később magától újra próbáljuk."}` });
+  }
   if (console.limit_minutes != null) {
     lines.push(`A konzolon ma összesen ${minutes(console.minutes)} ment el a közös ${minutes(console.limit_minutes)} keretből.`);
   } else {
@@ -479,7 +482,7 @@ function consoleCard(console, players) {
     const games = player.games.slice(0, 3).map((game) => `${game.name} (${minutes(game.minutes)})`);
     return el("div", { className: "child" },
       el("h4", { textContent: player.name }),
-      el("p", { className: "remaining", textContent: player.minutes ? `Ma ${minutes(player.minutes)}` : "Ma nem játszott" }),
+      el("p", { className: "remaining", textContent: player.minutes == null ? "Nincs mai adat" : player.minutes ? `Ma ${minutes(player.minutes)}` : "Ma nem játszott" }),
       games.length ? el("p", { className: "muted", textContent: `Legtöbbet ma: ${games.join(", ")}.` }) : null,
       consoleLines(console));
   }));
@@ -500,12 +503,14 @@ function nintendoBlock() {
       el("p", { className: "warning", textContent: NINTENDO_ERRORS[nintendo.error] ?? GENERIC_ERROR }),
       ["expired", "refused"].includes(nintendo.error) && nintendo.available
         ? button("Összekötés újra", openNintendo) : null));
+  } else if (nintendo.pending) {
+    block.append(el("p", { className: "muted", textContent: "Még várjuk az adatokat a Nintendótól, ez eltarthat pár percig…" }));
   } else if (!nintendo.consoles.length) {
     block.append(el("p", { className: "notice", textContent: "Ennél a fióknál nincs konzol. Azzal a fiókkal kösd össze, amelyikkel a szülői felügyeletet kezeled." }));
   }
   block.append(...nintendo.consoles.map((console) => {
     const card = el("section", { className: "device" }, consoleHead(console), consoleLines(console));
-    if (!console.players.length) {
+    if (!console.players.length && console.minutes != null) {
       card.append(el("p", { className: "muted", textContent: "Az elmúlt napokban senki nem játszott rajta." }));
     }
     card.append(...console.players.map((player) => {
