@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from cloud import releases
-from cloud.db.retention import oldest_app_day
+from cloud.db.retention import keeps_apps
 from cloud.db.session import get_db
 from cloud.db.models import Device, ChildUser, DailyUsageMirror, Command, ConfigMirror
 from cloud.api.limiter import sync_limiter as limiter
@@ -157,7 +157,7 @@ def sync(
             )
             db.add(usage)
         user.current_app = entry.current_app[:MAX_APP_NAME] if entry.current_app else None
-        if entry.apps is not None and entry_date >= oldest_app_day():
+        if entry.apps is not None and keeps_apps(entry_date):
             usage.apps = clean(entry.apps)
 
         # Collect pending commands (not yet picked up)

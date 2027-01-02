@@ -17,6 +17,11 @@ def oldest_app_day():
     return datetime.now(timezone.utc).date() - timedelta(days=APP_DAYS)
 
 
+def keeps_apps(day) -> bool:
+    """Not for days to come either, which a phone with a wrong clock reports: they would stay for years."""
+    return oldest_app_day() <= day <= datetime.now(timezone.utc).date() + timedelta(days=1)
+
+
 def forget_old_apps() -> None:
     with Session(session.engine) as db:
         db.query(DailyUsageMirror).filter(
@@ -31,7 +36,10 @@ def forget_old_apps() -> None:
 
 
 async def keep_forgetting() -> None:
-    """Runs as long as the server does, whether or not any device is in touch."""
+    """Runs while the server does, whether or not any device is in touch.
+
+    The free server sleeps when nobody needs it. What expires meanwhile goes when it wakes.
+    """
     while True:
         try:
             await asyncio.to_thread(forget_old_apps)

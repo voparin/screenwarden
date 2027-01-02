@@ -204,6 +204,9 @@ def test_apps_of_each_day(client, db_session):
     assert len(history()[str(today - timedelta(days=1))]) == 100
     sync(apps_entry(old, many))
     assert history()[str(old)] is None
+    ahead = today + timedelta(days=400)  # a phone with a wrong clock
+    sync(apps_entry(ahead, many))
+    assert history()[str(ahead)] is None
 
     sync(apps_entry(today, many, current_app="YouTube"))
     client.delete(f"/devices/{user.device_id}/token", headers=auth(token))
