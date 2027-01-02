@@ -145,6 +145,8 @@ def _refresh(account: NintendoAccount, zone: str, db: Session):
     try:
         consoles = nintendo.read_consoles(nintendo.decrypt(token)["token"], zone, before)
         changes = {NintendoAccount.consoles: consoles, NintendoAccount.read_at: _now(), NintendoAccount.error: None}
+        if any(console["error"] == "too many requests" for console in consoles):
+            changes[NintendoAccount.ask_at] = now + AFTER["too many requests"]
     except InvalidToken:  # another key than it was stored with
         changes = {NintendoAccount.error: "expired"}
     except nintendo.NintendoError as e:

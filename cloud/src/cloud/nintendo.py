@@ -36,6 +36,8 @@ LOGIN_SECONDS = 3600
 TIMEOUT_SECONDS = 10
 MAX_ANSWER = 5_000_000
 MAX_CONSOLES = 5
+# What is kept of a console that cannot be read any more, as in db/retention.py
+KEEP_SECONDS = 30 * 24 * 3600
 NOTHING_READ = {"read_at": None, "updated_at": None, "players": {}, "days": {}, "week": None, "stops": False, "extra": None}
 DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
@@ -213,7 +215,8 @@ def read_consoles(token: str, zone: str, before: list[dict] | None = None) -> li
     devices = read("/v3/actions/user/fetchOwnedDevices")
     if not isinstance(devices.get("ownedDevices"), list):
         raise NintendoError("unexpected")
-    known = {console["id"]: console for console in before or []}
+    known = {console["id"]: console for console in before or []
+             if (console["read_at"] or 0) > time.time() - KEEP_SECONDS}
     consoles = []
     for device in _rows(devices, "ownedDevices")[:MAX_CONSOLES]:
         if not isinstance(device.get("deviceId"), str):
@@ -222,6 +225,8 @@ def read_consoles(token: str, zone: str, before: list[dict] | None = None) -> li
         console = {**known.get(identity, NOTHING_READ), "id": identity,
                    "name": _text(device.get("label"), "Nintendo Switch"), "error": None}
         try:
+            if consoles and consoles[-1]["error"] == "too many requests":
+                raise NintendoError("too many requests")
             summaries = read("/v2/actions/playSummary/fetchDailySummaries", deviceId=identity)
             settings = read("/v3/actions/parentalControlSetting/fetchParentalControlSetting", deviceId=identity)
             if not isinstance(summaries.get("dailySummaries"), list):
@@ -229,10 +234,12 @@ def read_consoles(token: str, zone: str, before: list[dict] | None = None) -> li
             console.update(read_at=int(time.time()), updated_at=_minutes(summaries.get("lastUpdatedAt")),
                            **_played(_rows(summaries, "dailySummaries")), **_rules(settings))
         except NintendoError as e:
-            if e.code not in ("unexpected", "unreachable"):
+            if e.code == "outdated":
                 raise  # true for all of them
             console["error"] = e.code
         consoles.append(console)
+    if consoles and all(console["error"] == "refused" for console in consoles):
+        raise NintendoError("refused")
     return consoles
 
 
@@ -293,18 +300,24 @@ class Today:
 
 
 def today(console: dict, now: datetime) -> Today | None:
-    """None if nothing was read today: then nobody knows what was played."""
+    """None if the console told nothing today, or nobody asked: then nobody knows what was played."""
     if console["read_at"] is None:
         return None
     read_on = datetime.fromtimestamp(console["read_at"], now.tzinfo).date()
     if read_on != now.date():
         return None
+    day = console["days"].get(now.date().isoformat())
+    told_on = datetime.fromtimestamp(console["updated_at"] or 0, now.tzinfo).date()
+    if day is None and told_on < now.date():
+        return None
     limit, evening, morning = console["week"][now.weekday()]
     extra = console["extra"]
-    played = (console["days"].get(now.date().isoformat()) or {}).get("minutes") or 0
+    played = (day or {}).get("minutes") or 0
     if limit is not None:
         limit = None if extra["unlimited"] else limit + extra["minutes"]
+    past_midnight = evening is not None and evening <= (morning or 0)
     if evening is not None and extra["bedtime"] is not None:
+        past_midnight = extra["bedtime"] < evening or past_midnight  # only ever moved to later
         evening = extra["bedtime"]
     minute = now.hour * 60 + now.minute
     bounds = [] if limit is None else [max(0, limit - played)]
@@ -315,5 +328,5 @@ def today(console: dict, now: datetime) -> Today | None:
             return Today(played, limit, last_night[1], None)
         return Today(played, limit, last_night[1], max(0, min([*bounds, last_night[1] - minute])))
     if evening is not None:
-        bounds.append(evening + (24 * 60 if evening <= (morning or 0) else 0) - minute)
+        bounds.append(evening + (24 * 60 if past_midnight else 0) - minute)
     return Today(played, limit, evening, max(0, min(bounds)) if bounds else None)

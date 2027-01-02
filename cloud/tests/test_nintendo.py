@@ -1,6 +1,7 @@
 import http.client
 import io
 import json
+import time
 import urllib.error
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
@@ -37,7 +38,7 @@ class FakeNintendo:
             "/connect/1.0.0/api/session_token": {"session_token": SECRET},
             "/connect/1.0.0/api/token": {"id_token": "ID-SECRET", "access_token": "x", "expires_in": 900},
             "/v3/actions/user/fetchOwnedDevices": {"ownedDevices": [{"deviceId": "D/1", "label": "Nappali\x1b"}]},
-            "/v2/actions/playSummary/fetchDailySummaries": {"lastUpdatedAt": 1798900000, "dailySummaries": [
+            "/v2/actions/playSummary/fetchDailySummaries": {"lastUpdatedAt": int(time.time()), "dailySummaries": [
                 {"date": str(today), "playingTime": 110, "players": [
                     player("a", "alexeco", 45, ("Kirby", 45)),
                     player("s", "szofi", 30, ("Sky", 5), ("Kirby", 15))]},
@@ -247,6 +248,8 @@ def test_needs_a_login(client, fake):
     ([120, 1200, 480], {"unlimited": True}, (18, 0), (None, 1200, 120)),
     ([300, 1200, 480], {"bedtime": 1260}, (19, 30), (300, 1260, 90)),
     ([300, 1200, 480], {"bedtime": 30}, (23, 50), (300, 30, 40)),
+    ([300, 1200, 0], {"bedtime": 30}, (20, 0), (300, 30, 225)),
+    ([300, 1200, None], {"bedtime": 30}, (20, 0), (300, 30, 225)),
     ([300, 1200, 480], {}, (21, 0), (300, 1200, 0)),
     # It may have been moved past midnight yesterday, which nobody can tell now
     ([300, 1200, 480], {}, (0, 10), (300, 1200, None)),
@@ -259,7 +262,7 @@ def test_needs_a_login(client, fake):
 ])
 def test_what_is_left(rule, extra, at, expected):
     now = datetime(2027, 1, 2, *at, tzinfo=ZoneInfo(ZONE))
-    console = {"week": [rule] * 7, "extra": {"minutes": 0, "unlimited": False, "bedtime": None, **extra}, "read_at": now.timestamp(),
+    console = {"week": [rule] * 7, "extra": {"minutes": 0, "unlimited": False, "bedtime": None, **extra}, "read_at": now.timestamp(), "updated_at": None,
                "days": {"2027-01-02": {"minutes": 75, "players": {}}}}
     state = nintendo.today(console, now)
     assert (state.limit, state.bedtime, state.remaining) == expected
@@ -288,8 +291,9 @@ def test_nothing_read_yet_is_not_an_account_without_consoles(client, parent, fak
     assert (answer["pending"], answer["consoles"]) == (False, [])
 
 
+@pytest.mark.parametrize("code, error", [(None, "unreachable"), (403, "refused"), (429, "too many requests")])
 @pytest.mark.parametrize("read_before", [True, False])
-def test_one_broken_console_does_not_hide_the_others(client, parent, fake, monkeypatch, db_session, read_before):
+def test_one_broken_console_does_not_hide_the_others(client, parent, fake, monkeypatch, db_session, read_before, code, error):
     fake.replies["/v3/actions/user/fetchOwnedDevices"]["ownedDevices"].append({"deviceId": "D2", "label": "Lite"})
     connect(client, parent)
     if read_before:
@@ -300,6 +304,8 @@ def test_one_broken_console_does_not_hide_the_others(client, parent, fake, monke
 
     def open_(request, timeout):
         if "deviceId=D2" in request.full_url:
+            if code:
+                raise urllib.error.HTTPError(request.full_url, code, "", {}, io.BytesIO())
             raise http.client.IncompleteRead(b"")
         return real(request, timeout)
 
@@ -307,7 +313,7 @@ def test_one_broken_console_does_not_hide_the_others(client, parent, fake, monke
     answer = show(client, parent)
     assert answer["error"] is None
     good, bad = answer["consoles"]
-    assert (good["minutes"], good["error"], bad["error"]) == (110, None, "unreachable")
+    assert (good["minutes"], good["error"], bad["error"]) == (110, None, error)
     assert bad["minutes"] == (110 if read_before else None)
 
 
@@ -316,3 +322,29 @@ def test_limits_by_weekday():
     rules = nintendo._rules({"parentalControlSetting": {"playTimerRegulations": {
         "timerMode": "EACH_DAY_OF_THE_WEEK", "eachDayOfTheWeekRegulations": days}}})
     assert rules["week"] == [[60 + i, None, None] for i in range(7)]
+
+
+def test_a_console_that_did_not_report_today(client, parent, fake):
+    daily = fake.replies["/v2/actions/playSummary/fetchDailySummaries"]
+    del daily["dailySummaries"][0]
+    connect(client, parent)
+    console, = show(client, parent)["consoles"]
+    assert console["minutes"] == 0  # it reported, and nobody played
+    daily["lastUpdatedAt"] -= 86400
+    connect(client, parent)
+    console, = show(client, parent)["consoles"]
+    assert console["minutes"] is None and console["error"] is None
+
+
+def test_refused_for_every_console_means_connecting_again(client, parent, fake):
+    fake.replies["/v2/actions/playSummary/fetchDailySummaries"] = (403, {})
+    connect(client, parent)
+    assert show(client, parent)["error"] == "refused"
+
+
+def test_old_data_of_a_broken_console_is_not_kept(fake):
+    fake.replies["/v2/actions/playSummary/fetchDailySummaries"] = (500, {})
+    before = {**nintendo.NOTHING_READ, "id": "D/1", "players": {"a": "alexeco"}}
+    for days, kept in ((29, True), (31, False)):
+        console, = nintendo.read_consoles("x", ZONE, [{**before, "read_at": time.time() - days * 86400}])
+        assert bool(console["players"]) == kept

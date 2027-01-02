@@ -454,10 +454,12 @@ const clock = (count) => `${Math.floor(count / 60) % 24}:${String(count % 60).pa
 
 // The limit counts for the whole console, whoever plays
 function consoleLines(console) {
-  const lines = [];
+  const error = NINTENDO_ERRORS[console.error ?? nintendo.error];
   if (console.minutes == null) {
-    return el("p", { className: "warning", textContent: `A mai adatokat nem ismerjük. ${NINTENDO_ERRORS[console.error ?? nintendo.error] ?? "Később magától újra próbáljuk."}` });
+    return el("p", { className: error ? "warning" : "muted", textContent: `A mai adatokat nem ismerjük. ${error
+      ?? "A konzol ma még nem jelentkezett a Nintendónál. Ha ma nem használták, ez rendben van."}` });
   }
+  const lines = error ? [`Ez nem a legfrissebb állapot. ${error}`] : [];
   if (console.limit_minutes != null) {
     lines.push(`A konzolon ma összesen ${minutes(console.minutes)} ment el a közös ${minutes(console.limit_minutes)} keretből.`);
   } else {
@@ -466,7 +468,7 @@ function consoleLines(console) {
   if (console.unknown_minutes) lines.push(`Ebből ${minutes(console.unknown_minutes)} játékosát a Nintendo nem mondja meg.`);
   if (console.remaining_minutes != null) lines.push(`Még ${minutes(console.remaining_minutes)} maradt.`);
   if (console.bedtime != null) lines.push(`Lefekvés: ${clock(console.bedtime)}.`);
-  return el("p", { className: "muted", textContent: lines.join(" ") });
+  return el("p", { className: error ? "warning" : "muted", textContent: lines.join(" ") });
 }
 
 function consoleHead(console) {
