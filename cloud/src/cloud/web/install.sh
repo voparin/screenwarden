@@ -55,6 +55,8 @@ keep_updates_away() {
   touch "$HOLD"
   trap 'rm -f "$HOLD"' EXIT
   stop_update
+  # Nobody else may even read it: that is enough to lock it
+  ( umask 077; : >>/run/screenwarden/update.lock )
   exec 9>/run/screenwarden/update.lock
   until flock -w 2 9; do stop_update; done
 }

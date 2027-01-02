@@ -39,7 +39,9 @@ class FakeCloud(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         status, reply = 200, {"commands": [], "config": {}}
-        if self.path == "/devices/register":
+        if self.headers["X-Device-Token"] == "none":
+            status = 401
+        elif self.path == "/devices/register":
             if body["pairing_code"] == "SW-GOOD11":
                 reply = {"device_token": "tok"}
             else:
@@ -99,6 +101,8 @@ def update_from_the_parent_page():
     sh(f"printf '[global]\nno-index = true\nfind-links = {NEWER}\n' | sudo tee /etc/pip.conf")
     finished = lambda: subprocess.run("systemctl is-active -q screenwarden-update", shell=True).returncode != 0
     config = sh(f"sudo cat {CONFIG}")
+    # The child must not be able to hold up updates
+    assert sh("sudo stat -c '%U %a' /run/screenwarden/update.lock").strip() == "root 600"
 
     FakeCloud.update = {"id": "u1", "version": "99.0.0"}
     wait_for("the new version to report", lambda: FakeCloud.version == "99.0.0")

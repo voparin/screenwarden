@@ -30,6 +30,8 @@ LOCK_FILE = Path("/run/screenwarden/update.lock")
 START_TIMEOUT_SECONDS = 90
 # How many times the server may answer us, 10 seconds apart, before the new version reached it
 SERVER_ANSWERS = 30
+# How often the new version may crash and be started again by systemd
+CRASHES = 3
 
 
 class UpdateError(Exception):
@@ -133,13 +135,17 @@ def start():
 
 
 def answers(server: str) -> bool:
+    """True if syncing works there: the database had to be asked to refuse this token."""
+    request = urllib.request.Request(
+        f"{server.rstrip('/')}/sync", data=b'{"users": []}', method="POST",
+        headers={"Content-Type": "application/json", "X-Device-Token": "none"})
     try:
-        urllib.request.urlopen(server, timeout=60).close()
-    except urllib.error.HTTPError:
-        pass
+        urllib.request.urlopen(request, timeout=60).close()
+    except urllib.error.HTTPError as e:
+        return e.code == 401
     except (OSError, ValueError):
-        return False
-    return True
+        pass
+    return False
 
 
 def check(version: str, server: str | None):
@@ -147,20 +153,22 @@ def check(version: str, server: str | None):
 
     Without internet it waits: the limits work, and that is not the new version's fault.
     """
-    first = None
+    last = None
     looped = False
-    answered = 0
+    answered = crashes = 0
+    # Moves on with every sign of life
     deadline = time.monotonic() + START_TIMEOUT_SECONDS
-    while looped or time.monotonic() < deadline:
+    while time.monotonic() < deadline and crashes <= CRASHES:
         status = read(STATUS_FILE)
         if status.get("version") == version and "pid" in status and "updated_at" in status:
-            if first is None or first["pid"] != status["pid"]:
-                if looped:  # it did crash after all
-                    deadline = time.monotonic() + START_TIMEOUT_SECONDS
-                first, looped = status, False
+            if last is None or last["pid"] != status["pid"]:
+                crashes += last is not None
+                last, looped = status, False
+                deadline = time.monotonic() + START_TIMEOUT_SECONDS
             # Not "later": the clock may be set back meanwhile
-            elif status["updated_at"] != first["updated_at"]:
-                looped = True
+            elif status["updated_at"] != last["updated_at"]:
+                last, looped = status, True
+                deadline = time.monotonic() + START_TIMEOUT_SECONDS
             if looped and (status.get("cloud_ok_at") or not server):
                 return
         if looped:
@@ -176,8 +184,14 @@ def run(request: dict):
     """Ends with the new version, or with the old one and an UpdateError."""
     version = request["version"]
 
-    def phase(name: str):
-        write(REQUEST_FILE, {**request, "phase": name})
+    def phase(name: str, optional: bool = False):
+        try:
+            write(REQUEST_FILE, {**request, "phase": name})
+        except OSError as e:
+            if not optional:
+                raise
+            # A full disk, and going on is what frees it. Interrupted now, it checks once more.
+            print(f"Could not write {REQUEST_FILE}: {e!r}", flush=True)
         request["phase"] = name
 
     if request.get("phase", "prepare") == "prepare":
@@ -204,9 +218,9 @@ def run(request: dict):
         except Exception as e:
             print(f"Check failed: {e!r}", flush=True)
             request["error"] = str(e) if isinstance(e, UpdateError) else type(e).__name__
-            phase("go back")
+            phase("go back", optional=True)
         else:
-            phase("keep")
+            phase("keep", optional=True)
 
     if request["phase"] == "go back":
         # If this fails nothing is deleted, and systemd runs it again
@@ -228,7 +242,8 @@ def run(request: dict):
 
 def main():
     LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with open(LOCK_FILE, "w") as lock:
+    # Nobody else may even read it: that is enough to lock it
+    with os.fdopen(os.open(LOCK_FILE, os.O_WRONLY | os.O_CREAT, 0o600), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         handle_request()
 

@@ -259,6 +259,41 @@ def test_a_full_disk_is_reported(venv, monkeypatch):
     assert venv.content().endswith("old\n")
 
 
+@pytest.mark.parametrize("good", [True, False])
+def test_a_disk_that_fills_up_later_does_not_stop_it(venv, monkeypatch, good):
+    venv.works = good
+    real = updater.write
+
+    def write(path, data):
+        if (venv.opt / "screenwarden.old").exists():
+            raise OSError(28, "No space left on device")
+        real(path, data)
+
+    monkeypatch.setattr(updater, "write", write)
+    updater.main()
+    assert outcome()["error"] == (None if good else "the new version did not start")
+    assert venv.content().endswith("new\n" if good else "old\n")
+
+
+@pytest.mark.parametrize("answer, healthy", [(401, True), (500, False), (503, False), (429, False), (200, False), (None, False)])
+def test_only_a_server_that_can_sync_counts(monkeypatch, answer, healthy):
+    def urlopen(request, timeout):
+        assert request.full_url == "http://s/sync"
+        if answer is None:
+            raise OSError("no network")
+        if answer != 200:
+            raise updater.urllib.error.HTTPError(request.full_url, answer, "", {}, None)
+        return SimpleNamespace(close=lambda: None)
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", urlopen)
+    assert updater.answers("http://s/") is healthy
+
+
+def test_the_child_cannot_take_the_lock(venv):
+    updater.main()
+    assert updater.LOCK_FILE.stat().st_mode & 0o777 == 0o600
+
+
 def test_a_failed_way_back_keeps_the_old_version_and_is_repeated(venv, monkeypatch):
     venv.works = False
     real = updater.replace_with
@@ -303,11 +338,16 @@ def test_check_wants_two_rounds_of_one_process_and_the_server(monkeypatch):
     monkeypatch.setattr(updater.time, "monotonic", lambda: clock[0])
     no_start, no_server = "the new version did not start", "the new version did not reach the server"
     good = [(35, "0.6.0", 2, None), (65, "0.6.0", 2, None)]
+    alive = [(at, "0.6.0", 2, None) for at in range(35, 21000, 30)]
     assert run((1, "0.5.0", 1, 9), (31, "0.5.0", 1, 9), *good) is None
     assert run((5, "0.6.0", 2, 9)) == no_start
     assert run(*[(pid * 10, "0.6.0", pid, 9) for pid in range(1, 40)]) == no_start, "it keeps crashing"
-    assert run(*good, server="x") == no_server
-    assert run(*good, (200, "0.6.0", 2, 9), server="x") is None
+    assert run(*alive, server="x") == no_server
+    assert run(*good, (95, "0.6.0", 2, 9), server="x") is None
     # Hours without internet are not its fault
-    assert run(*good, (20000, "0.6.0", 2, 9), server="x", online_from=19900) is None
-    assert run(*good, server="x", online_from=19900) == no_server
+    assert run(*alive[:600], (18030, "0.6.0", 2, 9), server="x", online_from=18000) is None
+    assert run(*alive, server="x", online_from=18000) == no_server
+    # But then it has to stay alive
+    assert run(*good, server="x", online_from=18000) == no_start and clock[0] < 200
+    crashing = [(40 * n + r, "0.6.0", n, None) for n in range(1, 500) for r in (0, 30)]
+    assert run(*crashing, server="x", online_from=18000) == no_start and clock[0] < 400
