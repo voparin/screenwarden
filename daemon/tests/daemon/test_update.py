@@ -149,6 +149,7 @@ def venv(tmp_path, monkeypatch):
 
     monkeypatch.setattr(updater, "check", check)
     monkeypatch.setattr(updater, "installed", lambda: fake.version)
+    monkeypatch.setattr(updater, "answers", lambda server: True)
     updater.write(updater.REQUEST_FILE, {"id": "a", "version": "0.6.0", "server": "http://s"})
     return fake
 
@@ -178,6 +179,15 @@ def test_an_unreadable_request_is_dropped(venv):
     updater.REQUEST_FILE.write_text("")
     updater.main()
     assert not updater.REQUEST_FILE.exists() and venv.content().endswith("old\n")
+
+
+def test_waits_for_the_network_before_it_downloads(venv, monkeypatch):
+    online = iter([False, False, True])
+    waits = []
+    monkeypatch.setattr(updater, "answers", lambda server: next(online))
+    monkeypatch.setattr(updater.time, "sleep", waits.append)
+    updater.main()
+    assert outcome()["error"] is None and len(waits) == 2
 
 
 def test_a_version_that_does_not_work_is_taken_back(venv):

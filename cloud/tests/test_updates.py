@@ -97,7 +97,7 @@ def test_a_silent_update_can_be_asked_for_again(parent, db_session):
     assert parent.sync()["update"]["id"] == first, "a second click must not start it twice"
 
     device = db_session.query(Device).one()
-    device.update_requested_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=20)
+    device.update_requested_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=61)
     db_session.commit()
     assert parent.device()["update"]["overdue"] is True
     parent.update()

@@ -208,6 +208,8 @@ def run(request: dict):
         try:
             for leftover in ("new", "old"):
                 discard(beside(leftover))
+            while not answers(request["server"]):
+                time.sleep(10)  # switched on again without internet, for example
             prepare(version)
             phase("check")
         except BaseException:

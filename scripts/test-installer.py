@@ -109,6 +109,12 @@ def update_from_the_parent_page():
     wait_for("the end of the update", finished)
     assert sh("screenwarden --version").strip() == "99.0.0"
 
+    # A copy that a finished update could not delete is not brought back
+    sh("sudo cp -a /opt/screenwarden /opt/screenwarden.old && sudo touch /opt/screenwarden.old/stale")
+    assert subprocess.run(piped().replace(WHEEL, "screenwarden==98.0.0"), shell=True).returncode != 0
+    assert sh("ls -d /opt/screenwarden*").split() == ["/opt/screenwarden"]
+    assert sh("ls /opt/screenwarden/stale 2>/dev/null", check=False) == ""
+
     # The broken one is replaced by the one before it
     FakeCloud.update = {"id": "u2", "version": "99.1.0"}
     installed = lambda: sh("/opt/screenwarden/bin/python -I -c 'from importlib.metadata import version as v; "

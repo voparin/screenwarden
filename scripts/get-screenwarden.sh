@@ -37,11 +37,19 @@ remove_system_package() {
 
 # An update from the parent page may be under way. What is installed by hand wins.
 stop_update() {
-  systemctl disable --now screenwarden-update 2>/dev/null || true
+  local proven=yes
+  # On its own: "disable --now" stops nothing once the unit file is gone
+  systemctl stop screenwarden-update 2>/dev/null || true
+  if grep -qE '"phase": "(check|go back)"' /var/lib/screenwarden/update-request.json 2>/dev/null; then
+    proven=
+  fi
+  systemctl disable screenwarden-update 2>/dev/null || true
   rm -f /etc/systemd/system/screenwarden-update.service /var/lib/screenwarden/update-request.json
   rm -rf "$VENV".{new,broken}
-  # Still there: the new version has not proven itself, so go back first
-  if [[ -e "$VENV.old" ]]; then
+  if [[ -e "$VENV" && -n "$proven" ]]; then
+    rm -rf "$VENV.old"
+  elif [[ -e "$VENV.old" ]]; then
+    # Back to the version that is known to work, in case this installs nothing
     [[ ! -e "$VENV" ]] || mv "$VENV" "$VENV.broken"
     mv "$VENV.old" "$VENV"
     rm -rf "$VENV.broken"

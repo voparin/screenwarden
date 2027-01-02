@@ -18,8 +18,8 @@ router = APIRouter()
 REVOKED_PREFIX = "revoked-"
 
 
-# After this long without an answer the parent may ask for the update again
-UPDATE_OVERDUE = timedelta(minutes=15)
+# Longer than an update takes on a slow network. After this long without an answer the parent may ask for the update again
+UPDATE_OVERDUE = timedelta(hours=1)
 
 
 def update_available(device: Device) -> Optional[str]:
