@@ -1,9 +1,11 @@
 from datetime import datetime, timezone, timedelta
 from typing import Optional
+from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
+from cloud import releases
 from cloud.db.session import get_db
 from cloud.db.models import Device, PairingCode
 from cloud.api.auth import get_current_family_id, generate_device_token, generate_pairing_code
@@ -14,6 +16,19 @@ router = APIRouter()
 # Revoked devices keep their row, and so their history. The prefix marks them:
 # real tokens are plain hex.
 REVOKED_PREFIX = "revoked-"
+
+
+# After this long without an answer the parent may ask for the update again
+UPDATE_OVERDUE = timedelta(minutes=15)
+
+
+def update_available(device: Device) -> Optional[str]:
+    return releases.newer_than(device.version) if device.platform == "linux" else None
+
+
+def update_overdue(device: Device) -> bool:
+    asked = device.update_requested_at.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - asked > UPDATE_OVERDUE
 
 
 class PairingRequest(BaseModel):
@@ -39,6 +54,10 @@ def list_devices(
             "last_seen_at": d.last_seen_at,
             "registered_at": d.registered_at,
             "connected": not d.device_token.startswith(REVOKED_PREFIX),
+            "version": d.version,
+            "update_available": update_available(d),
+            "update": {"version": d.update_version, "overdue": update_overdue(d)} if d.update_id else None,
+            "update_error": d.update_error,
         }
         for d in devices
     ]
@@ -123,6 +142,28 @@ def list_device_users(
     if not device:
         raise HTTPException(status_code=404, detail="Device not found")
     return [{"id": u.id, "username": u.username, "child_id": u.child_id} for u in device.child_users]
+
+
+@router.post("/{device_id}/update")
+def update_device(
+    device_id: str,
+    family_id: str = Depends(get_current_family_id),
+    db: Session = Depends(get_db),
+):
+    """The device gets this with its next sync, see sync.py."""
+    device = db.query(Device).filter_by(id=device_id, family_id=family_id).first()
+    if not device:
+        raise HTTPException(status_code=404, detail="Device not found")
+    if not device.update_id or update_overdue(device):
+        version = update_available(device)
+        if not version:
+            raise HTTPException(status_code=409, detail="No newer version for this device")
+        device.update_id = str(uuid4())
+        device.update_version = version
+        device.update_requested_at = datetime.now(timezone.utc)
+        device.update_error = None
+        db.commit()
+    return {"version": device.update_version}
 
 
 @router.delete("/{device_id}/token")

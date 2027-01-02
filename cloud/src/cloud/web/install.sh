@@ -36,6 +36,7 @@ remove_system_package() {
 
 uninstall() {
   log "Uninstalling screenwarden..."
+  systemctl stop screenwarden-update 2>/dev/null || true
   systemctl disable --now screenwarden 2>/dev/null || true
   pkill -f "^/usr/bin/python3 -I $VENV/lib/.*/tray/__main__\.py" || true
   remove_system_package
@@ -46,7 +47,7 @@ uninstall() {
       rm -f "$BIN_DIR/$name"
     fi
   done
-  rm -rf "$VENV" /etc/screenwarden /var/lib/screenwarden /run/screenwarden
+  rm -rf "$VENV" "$VENV".{new,old,broken} /etc/screenwarden /var/lib/screenwarden /run/screenwarden
   rm -f "$UNIT" /etc/xdg/autostart/screenwarden-tray.desktop
   systemctl daemon-reload
   log "screenwarden has been uninstalled."

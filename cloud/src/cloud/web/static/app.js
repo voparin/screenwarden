@@ -104,10 +104,12 @@ function duration(seconds) {
 // The API sends UTC timestamps without a zone marker.
 const parseUtc = (text) => new Date(/(Z|[+-]\d\d:\d\d)$/.test(text) ? text : `${text}Z`);
 
-function lastSeen(text) {
-  if (!text) return "Még nem jelentkezett";
-  const date = parseUtc(text);
-  if (Date.now() - date < ONLINE_MS) return "Most elérhető";
+const isOnline = (device) => device.last_seen_at && Date.now() - parseUtc(device.last_seen_at) < ONLINE_MS;
+
+function lastSeen(device) {
+  if (!device.last_seen_at) return "Még nem jelentkezett";
+  const date = parseUtc(device.last_seen_at);
+  if (isOnline(device)) return "Most elérhető";
   return `Utoljára: ${date.toLocaleString("hu-HU", { dateStyle: "medium", timeStyle: "short" })}`;
 }
 
@@ -280,7 +282,7 @@ function kidBlock(child, cards, waiting) {
 }
 
 function deviceCard(device, users) {
-  const status = device.connected ? lastSeen(device.last_seen_at) : "Leválasztva";
+  const status = device.connected ? lastSeen(device) : "Leválasztva";
   const card = el("section", { className: "device" },
     el("div", { className: "device-head" },
       el("div", {},
@@ -294,7 +296,40 @@ function deviceCard(device, users) {
     }));
   }
   card.append(...users.map((user) => childBlock(device, user)));
+  if (device.connected && device.version) card.append(versionLine(device));
   return card;
+}
+
+function versionLine(device) {
+  const line = el("div", { className: "version muted" }, el("span", { textContent: `Verzió: ${device.version}` }));
+  const { update, update_available: available } = device;
+  if (update) {
+    line.append(el("span", { textContent: update.overdue
+      ? `A(z) ${update.version} frissítése még nem készült el. Ha a gép ki van kapcsolva, bekapcsolás után frissül.`
+      : isOnline(device) ? `Frissítés a(z) ${update.version} verzióra, pár perc.`
+        : `A gép bekapcsolása után frissül a(z) ${update.version} verzióra.` }));
+  } else if (device.update_error) {
+    line.append(el("span", { className: "warning", textContent: `Nem sikerült a frissítés, a régi verzió fut tovább. (${device.update_error})` }));
+  }
+  if (available && (!update || update.overdue)) {
+    line.append(button(update || device.update_error ? "Frissítés újra" : `Frissítés erre: ${available}`,
+      (event) => startUpdate(device, event.currentTarget), "", device.name));
+  }
+  return line;
+}
+
+async function startUpdate(device, pressed) {
+  pressed.disabled = true;
+  try {
+    await api("POST", `/devices/${device.id}/update`);
+  } catch (error) {
+    if (error.status === 401) return;
+    pressed.disabled = false;
+    $("#load-error").textContent = `Nem sikerült elindítani a frissítést. ${error instanceof ApiError ? error.message : GENERIC_ERROR}`;
+    $("#load-error").hidden = false;
+    return;
+  }
+  loadDevices();
 }
 
 function button(text, onClick, className = "", context = "") {

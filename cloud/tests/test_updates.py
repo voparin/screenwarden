@@ -1,0 +1,124 @@
+import io
+from datetime import datetime, timedelta
+
+import pytest
+
+from cloud import releases
+from cloud.db.models import Device
+
+LINUX = {"platform": "linux", "version": "0.5.0"}
+
+
+@pytest.fixture(autouse=True)
+def newest(monkeypatch):
+    monkeypatch.setattr(releases, "latest", lambda: "0.10.0")
+
+
+@pytest.fixture
+def parent(client):
+    r = client.post("/auth/signup", json={"email": "p@test.com", "password": "pass-word-123"})
+    headers = {"Authorization": f"Bearer {r.json()['access_token']}"}
+    code = client.post("/devices/pairing-code", headers=headers).json()["code"]
+    token = client.post("/devices/register", json={"pairing_code": code, "device_name": "laptop"}).json()["device_token"]
+
+    class Parent:
+        def sync(self, client_info=LINUX, **extra):
+            body = {"users": [{"username": "alex", "date": "2027-01-02", "total_seconds": 0, "last_sync_at": "x"}], **extra}
+            if client_info:
+                body["client"] = client_info
+            r = client.post("/sync", json=body, headers={"X-Device-Token": token})
+            assert r.status_code == 200
+            return r.json()
+
+        def device(self):
+            return client.get("/devices", headers=headers).json()[0]
+
+        def update(self, status=200):
+            r = client.post(f"/devices/{self.device()['id']}/update", headers=headers)
+            assert r.status_code == status
+            return r.json()
+
+    return Parent()
+
+
+def test_update_runs_until_the_new_version_reports(parent):
+    assert "update" not in parent.sync()
+    device = parent.device()
+    assert (device["version"], device["update_available"], device["update"]) == ("0.5.0", "0.10.0", None)
+
+    parent.update()
+    wanted = parent.sync()["update"]
+    assert wanted["version"] == "0.10.0"
+    assert parent.sync()["update"] == wanted
+    assert parent.device()["update"]["version"] == "0.10.0"
+
+    assert "update" not in parent.sync({"platform": "linux", "version": "0.10.0"})
+    device = parent.device()
+    assert (device["version"], device["update_available"], device["update"]) == ("0.10.0", None, None)
+    parent.update(status=409)
+
+
+def test_failed_update_is_shown_and_can_be_repeated(parent):
+    parent.sync()
+    parent.update()
+    first = parent.sync()["update"]["id"]
+    failed = {"update_failed": {"id": first, "error": "no network"}}
+    assert "update" not in parent.sync(**failed)
+    device = parent.device()
+    assert (device["update"], device["update_error"]) == (None, "no network")
+
+    parent.update()
+    assert parent.device()["update_error"] is None
+    # The report about the first attempt says nothing about this one
+    second = parent.sync(**failed)["update"]["id"]
+    assert second != first
+
+
+@pytest.mark.parametrize("info", [None, {"platform": "android", "version": "0.3.0"}, {"platform": "linux", "version": "0.5.0.dev1"}])
+def test_only_known_linux_versions_can_be_updated(parent, info):
+    parent.sync(info)
+    assert parent.device()["update_available"] is None
+    parent.update(status=409)
+
+
+def test_a_silent_update_can_be_asked_for_again(parent, db_session):
+    parent.sync()
+    parent.update()
+    first = parent.sync()["update"]["id"]
+    assert parent.device()["update"]["overdue"] is False
+    parent.update()
+    assert parent.sync()["update"]["id"] == first, "a second click must not start it twice"
+
+    device = db_session.query(Device).one()
+    device.update_requested_at = datetime.utcnow() - timedelta(minutes=20)
+    db_session.commit()
+    assert parent.device()["update"]["overdue"] is True
+    parent.update()
+    assert parent.sync()["update"]["id"] != first
+
+
+def test_other_families_cannot_update_it(parent, client):
+    parent.sync()
+    r = client.post("/auth/signup", json={"email": "x@test.com", "password": "pass-word-123"})
+    other = {"Authorization": f"Bearer {r.json()['access_token']}"}
+    assert client.post(f"/devices/{parent.device()['id']}/update", headers=other).status_code == 404
+
+
+def test_newest_version_comes_from_pypi_and_is_kept(monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(releases, "_latest", None)
+    monkeypatch.setattr(releases, "_fetched_at", None)
+    answers = [b'{"info": {"version": "0.6.0"}}', b'{"info": {"version": "1.0rc1"}}']
+    calls = []
+
+    def urlopen(url, timeout):
+        calls.append(url)
+        return io.BytesIO(answers[len(calls) - 1])
+
+    monkeypatch.setattr(releases.urllib.request, "urlopen", urlopen)
+    assert releases.latest() == "0.6.0"
+    assert releases.latest() == "0.6.0" and len(calls) == 1
+    monkeypatch.setattr(releases, "_fetched_at", releases.time.monotonic() - 601)
+    assert releases.latest() == "0.6.0" and len(calls) == 2, "a test version is not offered"
+    assert releases.newer_than("0.5.9") == "0.6.0"
+    assert releases.newer_than("0.6.0") is None

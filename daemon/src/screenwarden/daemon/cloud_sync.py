@@ -15,6 +15,8 @@ class SyncResult:
     ok: bool = False
     # The parent disconnected this computer
     revoked: bool = False
+    # The update the parent asked for: its id and version
+    update: dict | None = None
 
 
 class CloudSync:
@@ -22,7 +24,8 @@ class CloudSync:
         self._api_url = api_url.rstrip("/")
         self._device_token = device_token
 
-    def sync(self, users: dict[str, int], today: date) -> SyncResult:
+    def sync(self, users: dict[str, int], today: date, version: str | None = None,
+             update_failed: dict | None = None) -> SyncResult:
         payload = {
             "users": [
                 {
@@ -34,6 +37,10 @@ class CloudSync:
                 for username, total_seconds in users.items()
             ]
         }
+        if version:
+            payload["client"] = {"platform": "linux", "version": version}
+        if update_failed:
+            payload["update_failed"] = update_failed
         try:
             req = urllib.request.Request(
                 f"{self._api_url}/sync",
@@ -52,6 +59,7 @@ class CloudSync:
                 return SyncResult(
                     commands=body.get("commands", []),
                     config=body.get("config", {}),
+                    update=body.get("update"),
                     ok=True,
                 )
         except HTTPError as e:

@@ -37,7 +37,7 @@ jobs:
 
   installer:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Install, update and uninstall on a real system
@@ -45,4 +45,11 @@ jobs:
           python3 -m venv /tmp/tools
           /tmp/tools/bin/pip install -q build pexpect
           /tmp/tools/bin/python -m build --wheel -o /tmp/dist daemon
-          /tmp/tools/bin/python scripts/test-installer.py /tmp/dist/*.whl
+          # Newer versions to update to; the second one's service does not start
+          for v in 99.0.0 99.1.0; do
+            cp -r daemon /tmp/daemon-$v
+            sed -i "s/^version = .*/version = \"$v\"/" /tmp/daemon-$v/pyproject.toml
+          done
+          echo 'raise SystemExit("broken on purpose")' > /tmp/daemon-99.1.0/src/screenwarden/daemon/main.py
+          for v in 99.0.0 99.1.0; do /tmp/tools/bin/python -m build --wheel -o /tmp/newer /tmp/daemon-$v; done
+          /tmp/tools/bin/python scripts/test-installer.py /tmp/dist/*.whl /tmp/newer

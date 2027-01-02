@@ -1,8 +1,9 @@
 from datetime import datetime, timezone, date as date_type
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Header, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from cloud import releases
 from cloud.db.session import get_db
 from cloud.db.models import Device, ChildUser, DailyUsageMirror, Command, ConfigMirror
 from cloud.api.limiter import sync_limiter as limiter
@@ -22,11 +23,23 @@ class Ack(BaseModel):
     applied_at: float  # Unix time; decides which day the extra time belongs to
 
 
+class Client(BaseModel):
+    platform: str = Field(max_length=20)
+    version: str = Field(max_length=40)
+
+
+class UpdateFailed(BaseModel):
+    id: str
+    error: str
+
+
 class SyncRequest(BaseModel):
     users: List[UserSyncEntry]
     # The commands the device has carried out. A device that sends this list, even
     # an empty one, gets each command until it confirms it, so a lost reply loses nothing.
     acks: Optional[List[Ack]] = None
+    client: Optional[Client] = None
+    update_failed: Optional[UpdateFailed] = None
 
 
 def get_device_from_token(
@@ -51,6 +64,16 @@ def sync(
 ):
     commands_out = []
     config_out = {}
+
+    if body.client:
+        device.platform, device.version = body.client.platform, body.client.version
+    if device.update_id:
+        failed = body.update_failed and body.update_failed.id == device.update_id
+        if failed:
+            device.update_error = body.update_failed.error[:300]
+        have = releases.parse(device.version)
+        if failed or (have and have >= releases.parse(device.update_version)):
+            device.update_id = device.update_version = device.update_requested_at = None
 
     if body.acks:
         applied = {ack.id: ack.applied_at for ack in body.acks}
@@ -121,5 +144,8 @@ def sync(
                 "grace_minutes": cfg.grace_minutes,
             }
 
+    reply = {"commands": commands_out, "config": config_out}
+    if device.update_id:
+        reply["update"] = {"id": device.update_id, "version": device.update_version}
     db.commit()
-    return {"commands": commands_out, "config": config_out}
+    return reply
