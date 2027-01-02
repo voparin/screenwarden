@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from cloud import releases
+from cloud.db.retention import keeps_apps
 from cloud.db.session import get_db
 from cloud.db.models import Device, ChildUser, DailyUsageMirror, Command, ConfigMirror
 from cloud.api.limiter import sync_limiter as limiter
@@ -11,11 +12,24 @@ from cloud.api.limiter import sync_limiter as limiter
 router = APIRouter()
 
 
+MAX_APPS = 100
+MAX_APP_NAME = 100
+
+
+class AppEntry(BaseModel):
+    name: str
+    seconds: int
+
+
 class UserSyncEntry(BaseModel):
     username: str
     date: str
     total_seconds: int
     last_sync_at: str
+    # Left out by devices that cannot tell. Too much is cut off and not refused,
+    # because a refused sync would also hold up extra time.
+    apps: Optional[List[AppEntry]] = None
+    current_app: Optional[str] = None
 
 
 class Ack(BaseModel):
@@ -40,6 +54,16 @@ class SyncRequest(BaseModel):
     acks: Optional[List[Ack]] = None
     client: Optional[Client] = None
     update_failed: Optional[UpdateFailed] = None
+
+
+def clean_name(name: str) -> str:
+    """Apps name themselves, and Postgres refuses some characters, which would fail the whole sync."""
+    return "".join(c for c in name if c.isprintable())[:MAX_APP_NAME]
+
+
+def clean(apps: List[AppEntry]) -> list[dict]:
+    longest = sorted((a for a in apps if a.seconds > 0), key=lambda a: -a.seconds)[:MAX_APPS]
+    return [{"name": clean_name(a.name), "seconds": min(a.seconds, 86400)} for a in longest]
 
 
 def get_device_from_token(
@@ -137,6 +161,9 @@ def sync(
                 total_seconds=entry.total_seconds,
             )
             db.add(usage)
+        user.current_app = clean_name(entry.current_app) if entry.current_app else None
+        if entry.apps is not None and keeps_apps(entry_date):
+            usage.apps = clean(entry.apps)
 
         # Collect pending commands (not yet picked up)
         pending = db.query(Command).filter_by(user_id=user.id, picked_up_at=None).all()

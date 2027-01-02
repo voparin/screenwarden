@@ -107,6 +107,18 @@ public class FlowTest {
             assertTrue("Extra time did not unlock", device.wait(Until.gone(By.text(LOCK_TITLE)), 45_000));
             Store store = new Store(context);
             assertEquals(600, store.extra(Clock.today()));
+            long inApps = 0;
+            java.util.Set<String> names = new java.util.HashSet<>();
+            for (int i = 0; i < server.lastApps.length(); i++) {
+                names.add(server.lastApps.getJSONObject(i).getString("name"));
+                inApps += server.lastApps.getJSONObject(i).getLong("seconds");
+            }
+            assertTrue("Apps: " + server.lastApps, names.contains("ScreenWarden") && names.contains("Kezdőképernyő"));
+            // Apps are recorded from the pairing on
+            long sincePairing = server.lastTotal - server.firstTotal;
+            assertTrue(inApps + " of " + sincePairing + " seconds have an app: " + server.lastApps,
+                    inApps <= server.lastTotal && inApps >= sincePairing - 10);
+            assertTrue("No app in use was sent", server.sawCurrentApp);
             assertTrue("Counted " + server.lastTotal, server.lastTotal >= 55 && server.lastTotal <= 75);
             // The first confirmation gets an error, so it has to be sent again
             for (int i = 0; i < 450 && !(server.confirmed && store.acks().isEmpty()); i++) Thread.sleep(100);
@@ -137,7 +149,10 @@ public class FlowTest {
         final ServerSocket socket = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"));
         volatile JSONObject registered;
         volatile long grantSeconds;
+        volatile long firstTotal = -1;
         volatile long lastTotal;
+        volatile JSONArray lastApps = new JSONArray();
+        volatile boolean sawCurrentApp;
         volatile int syncs;
         volatile byte[] apk;
         volatile boolean confirmed;
@@ -175,14 +190,18 @@ public class FlowTest {
             }
             char[] body = new char[length];
             for (int n = 0; n < length; ) n += in.read(body, n, length - n);
-            JSONObject json = new JSONObject(new String(body));
+            JSONObject json = new JSONObject(new String(new String(body).getBytes("ISO-8859-1"), "UTF-8"));
             String reply;
             if (path.equals("/devices/register")) {
                 registered = json;
                 reply = "{\"device_token\":\"abc\"}";
             } else {
                 syncs++;
-                lastTotal = json.getJSONArray("users").getJSONObject(0).getLong("total_seconds");
+                JSONObject user = json.getJSONArray("users").getJSONObject(0);
+                lastTotal = user.getLong("total_seconds");
+                if (firstTotal < 0) firstTotal = lastTotal;
+                lastApps = user.getJSONArray("apps");
+                sawCurrentApp |= user.has("current_app");
                 JSONArray acks = json.getJSONArray("acks");
                 if (acks.length() == 1 && acks.getJSONObject(0).getString("id").equals("1")
                         && Math.abs(acks.getJSONObject(0).getLong("applied_at") - System.currentTimeMillis() / 1000) < 120) {

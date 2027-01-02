@@ -6,10 +6,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from cloud.db.session import get_db
 from cloud.db.models import ChildUser, DailyUsageMirror, Command, ConfigMirror, Device
+from cloud.db.retention import oldest_app_day
 from cloud.api.auth import get_current_family_id
 from cloud.api.routes.children import get_child_for_family
 
 router = APIRouter()
+
+# The phone syncs every 30 seconds while its screen is on
+IN_USE = timedelta(seconds=75)
 
 
 def get_user_for_family(user_id: str, family_id: str, db: Session) -> ChildUser:
@@ -69,6 +73,12 @@ def get_today(
     total = row.total_seconds if row else 0
     applied, pending = granted_seconds_today(user.id, zone, now, db)
     limit_sec = (cfg.daily_limit_minutes * 60 + applied + pending) if cfg else None
+    seen = user.device.last_seen_at
+    in_use = seen is not None and now - seen.replace(tzinfo=timezone.utc) < IN_USE
+    has_apps = db.query(DailyUsageMirror.id).filter(
+        DailyUsageMirror.user_id == user.id, DailyUsageMirror.date >= oldest_app_day(),
+        DailyUsageMirror.apps.is_not(None),
+    ).first() is not None
     return {
         "date": str(today),
         "total_seconds": total,
@@ -78,6 +88,9 @@ def get_today(
         "extra_seconds": applied,
         "pending_extra_seconds": pending,
         "remaining_seconds": max(0, limit_sec - total) if cfg else None,
+        "apps": row.apps if row else None,
+        "current_app": user.current_app if in_use else None,
+        "has_apps": has_apps,
     }
 
 
@@ -95,7 +108,11 @@ def get_history(
         .limit(30)
         .all()
     )
-    return [{"date": str(r.date), "total_seconds": r.total_seconds} for r in rows]
+    oldest = oldest_app_day()
+    return [
+        {"date": str(r.date), "total_seconds": r.total_seconds, "apps": r.apps if r.date >= oldest else None}
+        for r in rows
+    ]
 
 
 class AssignRequest(BaseModel):

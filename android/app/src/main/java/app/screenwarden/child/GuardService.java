@@ -41,6 +41,7 @@ public class GuardService extends Service {
     private static final int UPDATE_ID = 3;
     private static final long TICK_MS = 1000;
     private static final long SYNC_MS = 30_000;
+    private static final long FIRST_APP_MS = 10_000;
     private static final long SAVE_SECONDS = 10;
     // A longer gap means the phone slept or the app was stopped, not that it was used
     private static final long MAX_GAP_MS = 5000;
@@ -62,6 +63,9 @@ public class GuardService extends Service {
 
     private String day;
     private long usedMs;
+    private Apps apps;
+    private String currentApp;
+    private boolean toldApp;
     private long savedSeconds;
     private long lastTick;
     private long lastSync;
@@ -150,12 +154,13 @@ public class GuardService extends Service {
         day = today;
         savedSeconds = store.used(today);
         usedMs = savedSeconds * 1000;
+        apps = store.apps(today);
     }
 
     private void save() {
         if (usedMs / 1000 != savedSeconds) {
             savedSeconds = usedMs / 1000;
-            store.setUsed(day, savedSeconds);
+            store.setUsed(day, savedSeconds, apps);
         }
     }
 
@@ -179,8 +184,12 @@ public class GuardService extends Service {
 
         Policy policy = store.policy();
         long extra = store.extra(day);
-        if (inUse && gap <= MAX_GAP_MS && policy.state(usedMs / 1000, extra) != Policy.State.LOCKED) {
-            usedMs += gap;
+        if (inUse && policy.state(usedMs / 1000, extra) != Policy.State.LOCKED) {
+            long counted = gap <= MAX_GAP_MS ? gap : 0;
+            usedMs += counted;
+            countApp(counted);
+        } else {
+            currentApp = null;
         }
         long used = usedMs / 1000;
         if (!interactive || used - savedSeconds >= SAVE_SECONDS) save();
@@ -195,10 +204,23 @@ public class GuardService extends Service {
         else overlay.hide();
 
         updateStatus(policy, used, extra);
-        if (interactive && !syncing && store.token() != null && (lastSync == 0 || now - lastSync >= SYNC_MS)) {
+        // The first sync after the screen comes on usually still sees the keyguard
+        long wait = currentApp != null && !toldApp ? FIRST_APP_MS : SYNC_MS;
+        if (interactive && !syncing && store.token() != null && (lastSync == 0 || now - lastSync >= wait)) {
             sync(now);
         }
         if (interactive && !checkingUpdate && Updater.due()) checkUpdate();
+    }
+
+    private void countApp(long gap) {
+        // Unpaired, there is nobody to keep it for
+        String pkg = store.token() != null && Foreground.allowed(this) ? foreground.app() : null;
+        if (pkg == null) {
+            currentApp = null;
+            return;
+        }
+        apps.add(pkg, apps.knows(pkg) ? null : foreground.name(pkg), gap);
+        currentApp = apps.name(pkg);
     }
 
     private void checkUpdate() {
@@ -285,12 +307,23 @@ public class GuardService extends Service {
         String sentDay = old != null ? old : day;
         long seconds = store.used(sentDay);
         Map<String, Long> acks = store.acks();
+        JSONArray report = null;
+        try {
+            report = store.apps(sentDay).report();
+            // Without usage access, no apps means that we do not know
+            if (report.length() == 0 && !Foreground.allowed(this)) report = null;
+        } catch (JSONException e) {
+            Log.e(TAG, "No app list", e);
+        }
+        JSONArray sentApps = report;
+        String app = currentApp;
+        toldApp = app != null;
         network.execute(() -> {
             JSONObject reply = null;
             boolean revoked = false;
             String problem = "Most nem érem el a szervert, hamarosan újra próbálom.";
             try {
-                reply = Api.sync(token, child, sentDay, seconds, acks);
+                reply = Api.sync(token, child, sentDay, seconds, acks, sentApps, app);
             } catch (Api.HttpError e) {
                 revoked = e.code == 401;
                 problem = e.code == 429 ? "Túl sok frissítés egymás után, várj egy percet."
@@ -306,7 +339,10 @@ public class GuardService extends Service {
                 syncing = false;
                 // An answer for an earlier pairing says nothing about this one
                 boolean current = token.equals(store.token());
-                if (disconnected && current) store.forgetToken();
+                if (disconnected && current) {
+                    store.forgetToken();
+                    apps = new Apps();
+                }
                 if (current) syncStatus = disconnected || result != null ? "" : failure;
                 if (result == null) return;
                 store.markSynced(sentDay, seconds);

@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -6,7 +7,7 @@ from slowapi.errors import RateLimitExceeded
 from cloud import releases
 from cloud.api.limiter import limiter
 from cloud.api.routes import auth, children, devices, users, sync
-from cloud.db import migrate, session
+from cloud.db import migrate, retention, session
 from cloud.web import mount_web
 
 
@@ -15,7 +16,9 @@ async def migrated(app: FastAPI):
     # If this fails the server does not start, and Render keeps the old version
     migrate.upgrade(session.engine)
     releases.latest()  # starts looking it up
+    forgetting = asyncio.create_task(retention.keep_forgetting())
     yield
+    forgetting.cancel()
 
 
 def create_app(lifespan=None) -> FastAPI:

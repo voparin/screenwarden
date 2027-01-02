@@ -176,5 +176,7 @@ def revoke_device_token(
     if not device:
         raise HTTPException(status_code=404, detail="Device not found")
     device.device_token = REVOKED_PREFIX + generate_device_token()
+    for user in device.child_users:
+        user.current_app = None
     db.commit()
     return {"revoked": True}

@@ -38,10 +38,13 @@ final class Api {
         return post("/devices/register", null, body).getString("device_token");
     }
 
-    static JSONObject sync(String token, String child, String day, long seconds, Map<String, Long> acks)
+    static JSONObject sync(String token, String child, String day, long seconds, Map<String, Long> acks,
+                           JSONArray apps, String currentApp)
             throws IOException, JSONException {
         JSONObject entry = new JSONObject().put("username", child).put("date", day)
                 .put("total_seconds", seconds).put("last_sync_at", day);
+        // Null if the phone cannot tell
+        if (apps != null) entry.put("apps", apps).put("current_app", currentApp);
         JSONArray confirmed = new JSONArray();
         for (Map.Entry<String, Long> ack : acks.entrySet()) {
             confirmed.put(new JSONObject().put("id", ack.getKey()).put("applied_at", ack.getValue()));

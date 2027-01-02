@@ -6,6 +6,7 @@ import android.app.usage.UsageStatsManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Process;
 import android.provider.AlarmClock;
 import android.telecom.TelecomManager;
@@ -39,8 +40,22 @@ final class Foreground {
         return app != null && alwaysAllowed().contains(app);
     }
 
+    /** What the child sees as the app's name. */
+    String name(String pkg) {
+        ComponentName home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                .resolveActivity(context.getPackageManager());
+        if (home != null && home.getPackageName().equals(pkg)) return "Kezdőképernyő";
+        PackageManager packages = context.getPackageManager();
+        try {
+            return packages.getApplicationInfo(pkg, 0).loadLabel(packages).toString();
+        } catch (PackageManager.NameNotFoundException e) {
+            return pkg;
+        }
+    }
+
+    /** The package in front, or null if that is not known. */
     @SuppressWarnings("deprecation")
-    private String app() {
+    String app() {
         long now = System.currentTimeMillis();
         // Also covers the phone's clock being set back
         long from = lastQuery == 0 || lastQuery > now ? now - FIRST_LOOK_BACK_MS : lastQuery - 3000;
