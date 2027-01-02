@@ -148,8 +148,19 @@ def _pair(raw: dict, code: str):
     raw["dashboard"]["enabled"] = False
 
 
+def _write(path: Path, text: str):
+    """All of it or nothing: with a full disk the old one stays."""
+    new = path.with_name(path.name + ".new")
+    try:
+        new.write_text(text)
+        new.chmod(0o644)
+        os.replace(new, path)
+    finally:
+        new.unlink(missing_ok=True)
+
+
 def _start_service():
-    SERVICE_FILE.write_text(SYSTEMD_UNIT.format(exec_path=_daemon_path()))
+    _write(SERVICE_FILE, SYSTEMD_UNIT.format(exec_path=_daemon_path()))
     subprocess.run(["systemctl", "daemon-reload"], check=True)
     subprocess.run(["systemctl", "enable", "--quiet", "screenwarden"], check=True)
     # Not "enable --now": that leaves a running daemon on the old settings
@@ -161,8 +172,7 @@ def _install_tray() -> bool:
     if not TRAY_AUTOSTART.parent.is_dir():
         return False  # no desktop on this computer
     tray = Path(__file__).resolve().parent.parent / "tray"
-    TRAY_AUTOSTART.write_text(TRAY_DESKTOP_ENTRY.format(tray=tray / "__main__.py", icon=tray / "icons" / "ok.svg"))
-    TRAY_AUTOSTART.chmod(0o644)
+    _write(TRAY_AUTOSTART, TRAY_DESKTOP_ENTRY.format(tray=tray / "__main__.py", icon=tray / "icons" / "ok.svg"))
     return True
 
 
@@ -216,9 +226,10 @@ def _start_tray(username: str) -> str | None:
 
 def _start_trays(children: list[str]):
     try:
-        ready = subprocess.run(["/usr/bin/python3", "-I", "-c", TRAY_IMPORTS], capture_output=True).returncode == 0
-    except OSError:
-        ready = False  # no system Python there
+        ready = subprocess.run(["/usr/bin/python3", "-I", "-c", TRAY_IMPORTS],
+                               capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ready = False  # no system Python there, for example
     if not ready:
         print("[--] No tray icon: its packages are missing. Limits work without it.")
         return
@@ -257,6 +268,10 @@ def _report(status: dict | None, paired: bool) -> bool:
     if status is None:
         print("[!!] The service did not start. See: sudo journalctl -u screenwarden")
         return False
+    if not status.get("limits_work", True):
+        print("[!!] The time used cannot be counted or saved. Is the disk full? See:")
+        print("     sudo journalctl -u screenwarden")
+        return False
     for name, user in status["users"].items():
         print(f"[ok] Watching {name}, limit {user['daily_limit_minutes']} minutes a day")
     if not paired:
@@ -294,12 +309,20 @@ def cmd_install(args):
     since = time.time()
     print("Starting the service...", flush=True)
     _start_service()
-    has_desktop = _install_tray()
+    # The service runs by now, and an update must not be taken back for an icon
+    try:
+        has_desktop = _install_tray()
+    except OSError as e:
+        has_desktop = False
+        print(f"[--] No tray icon: {e}. Limits work without it.")
     paired = bool(raw["cloud"]["device_token"])
     print("Checking that everything works...", flush=True)
     ok = _report(_wait_for_status(since, paired), paired)
     if has_desktop:
-        _start_trays(list(raw["users"]))
+        try:
+            _start_trays(list(raw["users"]))
+        except Exception as e:  # also program names that are not valid text
+            print(f"[--] The tray icon did not start now: {e}. Log out and in again.")
     if pairing_error:
         print(f"[!!] {pairing_error}")
         sys.exit(1)

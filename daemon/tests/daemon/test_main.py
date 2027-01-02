@@ -165,7 +165,7 @@ def test_tray_files_belong_to_root_and_only_groups_can_read(tmp_path, tray_dir, 
     monkeypatch.setattr(daemon_main, "_admin_gid", lambda: 27)
     monkeypatch.setattr(daemon_main.os, "fchown", lambda fd, uid, gid: owners.append((uid, gid)))
 
-    daemon_main._write_tray_statuses({"alex": tracker}, db, today, "https://parents")
+    daemon_main._write_tray_statuses({"alex": tracker}, db, today, "https://parents", newer_version="99.0")
 
     child, admin = tray_dir / "alex.json", tray_dir / "admin" / "alex.json"
     assert sorted(tray_dir.rglob("*.json")) == [admin, child]
@@ -174,8 +174,13 @@ def test_tray_files_belong_to_root_and_only_groups_can_read(tmp_path, tray_dir, 
     status = json.loads(child.read_text())
     assert status["remaining_seconds"] == 3000
     assert status["until_lock_seconds"] == 3300
-    assert "parent_page" not in status
+    assert status["version"] == daemon_main.VERSION
+    assert "parent_page" not in status and "newer_version" not in status
     assert json.loads(admin.read_text())["parent_page"] == "https://parents"
+    assert json.loads(admin.read_text())["newer_version"] == "99.0"
+    daemon_main._write_tray_statuses({"alex": tracker}, db, today, "https://parents",
+                                     newer_version=daemon_main.VERSION)
+    assert json.loads(admin.read_text())["newer_version"] is None
     db.close()
 
 
@@ -403,3 +408,39 @@ def test_an_old_day_that_stays_does_not_hold_up_today(tmp_path):
     ):
         daemon_main.run()
     assert [call.kwargs["today"] for call in sync.call_args_list] == [old, today, old, today]
+
+
+@pytest.mark.parametrize("full, broken, active, works", [
+    (True, False, True, False), (True, False, False, False), (False, True, True, False), (False, False, True, True),
+])
+def test_the_lock_comes_even_with_a_full_disk_or_an_error(tmp_path, full, broken, active, works):
+    config_path = tmp_path / "config.yaml"
+    limits = "{daily_limit_minutes: 1, warning_minutes: 0, grace_minutes: 0}"
+    config_path.write_text(f"users: {{bea: {limits}, jakob: {limits}}}\n")
+    real_init = daemon_main.Database.init_schema
+
+    def then_full(db):
+        real_init(db)
+        db._conn.execute(f"PRAGMA query_only = {int(full)}")
+
+    def is_active(detector):
+        if broken and detector._username == "bea":
+            raise OSError("broken")
+        return active
+
+    with (
+        patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
+        patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
+        patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+        patch.object(daemon_main.uvicorn, "run"),
+        patch.object(daemon_main.signal, "signal"),
+        FakeTime(end=90).patch(),
+        patch.object(daemon_main.Database, "init_schema", then_full),
+        patch.object(daemon_main.SessionDetector, "is_active", is_active),
+        patch.object(daemon_main.Enforcer, "enforce_lock") as lock,
+        pytest.raises(StopLoop),
+    ):
+        daemon_main.run()
+    assert lock.called == active
+    # If not, an update to this version is taken back
+    assert json.loads((tmp_path / "status.json").read_text())["limits_work"] == works

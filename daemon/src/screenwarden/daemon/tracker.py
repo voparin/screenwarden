@@ -1,4 +1,5 @@
 import logging
+import sqlite3
 from datetime import date, datetime
 from enum import Enum, auto
 from screenwarden.daemon.config import UserConfig
@@ -25,8 +26,8 @@ class Tracker:
         self.seconds_left = 0
 
     def tick(self, active: bool, now: datetime, today: date):
-        if active:
-            self._db.add_usage_seconds(self._username, today, TICK_INTERVAL_SECONDS)
+        # Also writes when there is nothing to add: this tells whether it could be saved
+        self._db.add_usage_seconds(self._username, today, TICK_INTERVAL_SECONDS if active else 0)
 
         self.refresh(today)
 
@@ -55,7 +56,12 @@ class Tracker:
     def _apply_pending_grants(self):
         grants = self._db.get_pending_grants(self._username)
         for grant in grants:
-            self._db.mark_grant_processed(grant["id"])
+            try:
+                self._db.mark_grant_processed(grant["id"])
+            except sqlite3.Error as e:
+                # Only a note: it counts either way, and so must the limit
+                logger.warning("Could not note a time grant: %s", e)
+                continue
             logger.info(
                 "Applied time grant: +%d seconds for %s",
                 grant["extra_seconds"],

@@ -20,6 +20,8 @@ class SyncResult:
     now: datetime | None = None
     # The update the parent asked for: its id and version
     update: dict | None = None
+    # A version newer than the one the server knows to be here
+    newer_version: str | None = None
 
 
 def _server_time(headers) -> datetime | None:
@@ -74,6 +76,7 @@ class CloudSync:
                     commands=body.get("commands", []),
                     config=body.get("config", {}),
                     update=body.get("update"),
+                    newer_version=body.get("newer_version"),
                     ok=True,
                     now=_server_time(resp.headers),
                 )

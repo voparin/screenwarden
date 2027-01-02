@@ -141,9 +141,22 @@ def replace_with(replacement: Path, aside: Path):
 def start():
     """Renews the service and the tray icon, and restarts both."""
     try:
-        subprocess.run([VENV / "bin/screenwarden", "install"], cwd="/", stdin=subprocess.DEVNULL, timeout=300)
-    except (OSError, subprocess.TimeoutExpired) as e:
+        subprocess.run([VENV / "bin/screenwarden", "install"], cwd="/", stdin=subprocess.DEVNULL, timeout=300,
+                       check=True)
+    except subprocess.TimeoutExpired as e:
+        # The icons come last, and a slow desktop says nothing about the service: check() does
         print(f"screenwarden install: {e}", flush=True)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"screenwarden install: {e}", flush=True)
+        raise UpdateError("the new version did not start")
+
+
+def restart():
+    """Only the service, for when a full disk keeps start() from writing its files."""
+    try:
+        subprocess.run(["systemctl", "restart", "screenwarden"], timeout=120, check=True)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"systemctl restart: {e}", flush=True)
 
 
 def refuses(server: str, token: str = NO_TOKEN) -> bool:
@@ -165,6 +178,8 @@ def check(version: str, server: str | None, token: str | None = None):
     """Returns once one process of this version went through its loop twice, and reached the server if given.
 
     Without internet it waits: the limits work, and that is not the new version's fault.
+    Without a server this is the way back, where running is enough: a full disk keeps the
+    limits from working too, and only getting to the end frees it.
     """
     last = None
     looped = False
@@ -173,6 +188,8 @@ def check(version: str, server: str | None, token: str | None = None):
     deadline = time.monotonic() + START_TIMEOUT_SECONDS
     while time.monotonic() < deadline and crashes <= CRASHES:
         status = read(STATUS_FILE)
+        if server and not status.get("limits_work", True):
+            status = {}
         if status.get("version") == version and "pid" in status and "updated_at" in status:
             if last is None or last["pid"] != status["pid"]:
                 crashes += last is not None
@@ -220,8 +237,8 @@ def run(request: dict):
         request["from"] = installed()
         if parse(request["from"]) >= parse(version):
             print(f"{request['from']} is installed already", flush=True)
-            start()
             try:
+                start()
                 check(request["from"], request["server"], request.get("token"))
             except UpdateError as e:
                 print(f"Check failed: {e!r}", flush=True)
@@ -254,15 +271,19 @@ def run(request: dict):
             phase("keep", optional=True)
 
     if request["phase"] == "go back":
-        # If this fails nothing is deleted, and systemd runs it again
+        # If this fails the old version stays, and systemd runs it again
         replace_with(beside("old"), aside=beside("broken"))
-        start()
+        # Before the restart: on a full disk this makes room for what the daemon has only in memory
+        for leftover in ("new", "broken"):
+            shutil.rmtree(beside(leftover), ignore_errors=True)
+        try:
+            start()
+        except UpdateError:
+            restart()
         try:
             check(request["from"], server=None)
         except UpdateError:
             raise RuntimeError("the old version is not running yet")
-        for leftover in ("new", "broken"):
-            shutil.rmtree(beside(leftover), ignore_errors=True)
         raise UpdateError(request["error"])
 
     try:

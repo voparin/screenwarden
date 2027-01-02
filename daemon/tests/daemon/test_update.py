@@ -2,6 +2,7 @@ import contextlib
 import fcntl
 import json
 import os
+import subprocess
 import threading
 import time
 from http.client import BadStatusLine
@@ -415,7 +416,7 @@ def test_check_wants_two_rounds_of_one_process_and_the_server(monkeypatch):
         while rounds and clock[0] >= rounds[0][0]:
             updater.STATUS_FILE.write_text(json.dumps(rounds.pop(0)[1]))
 
-    def run(*statuses, server=None, online_from=0, probe_takes=0, token=None):
+    def run(*statuses, server=None, online_from=0, probe_takes=0, token=None, **more):
         """What is wrong with (when, version, pid, cloud_ok_at) statuses."""
         updater.STATUS_FILE.unlink(missing_ok=True)
         clock[0] = 0
@@ -426,7 +427,7 @@ def test_check_wants_two_rounds_of_one_process_and_the_server(monkeypatch):
 
         monkeypatch.setattr(updater, "refuses", refuses)
         # The computer's own clock runs backwards here
-        rounds[:] = [(at, {"version": v, "pid": pid, "updated_at": 50000 - at, "cloud_ok_at": ok})
+        rounds[:] = [(at, {"version": v, "pid": pid, "updated_at": 50000 - at, "cloud_ok_at": ok, **more})
                      for at, v, pid, ok in statuses]
         try:
             updater.check("0.6.0", server, token)
@@ -445,6 +446,8 @@ def test_check_wants_two_rounds_of_one_process_and_the_server(monkeypatch):
     assert run(*alive, server="x", token="good") == no_server, "it cannot sign in, and the old one could"
     assert run(*alive, server="x", token="old") is None, "disconnected, so nobody can"
     assert run(*good, (95, "0.6.0", 2, 9), server="x") is None
+    assert run(*alive[:9], (305, "0.6.0", 2, 9), server="x", limits_work=False) == no_start
+    assert run(*good, limits_work=False) is None, "the way back"
     # Hours without internet are not its fault
     assert run(*alive[:600], (18030, "0.6.0", 2, 9), server="x", online_from=18000) is None
     assert run(*alive, server="x", online_from=18000) == no_server
@@ -462,3 +465,42 @@ def test_the_warning_ends_once_the_version_works():
         updater.write(updater.RESULT_FILE, {"id": "a", "error": error})
         updates.works()
         assert updater.read(updater.RESULT_FILE) == {"id": "a", "error": left}
+
+
+@pytest.mark.parametrize("old_installs", [True, False])
+def test_an_installation_that_fails_is_a_failed_update(venv, monkeypatch, old_installs):
+    """On the way back there is room again before anything restarts."""
+    done = []
+
+    def start():
+        new = "new" in (venv.path / "bin/screenwarden").read_text()
+        done.append("new" if new else "old")
+        assert new or not (venv.opt / "screenwarden.broken").exists()
+        if new or not old_installs:
+            raise updater.UpdateError("the new version did not start")
+
+    monkeypatch.setattr(updater, "start", start)
+    monkeypatch.setattr(updater, "restart", lambda: done.append("restart"))
+    updater.main()
+    assert done == ["new", "old"] + ([] if old_installs else ["restart"])
+    assert outcome()["error"] == "the new version did not start"
+    assert venv.content().endswith("old\n")
+
+
+def test_a_slow_installation_is_left_to_the_check(monkeypatch):
+    def run(command, timeout, **_):
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(updater.subprocess, "run", run)
+    updater.start()
+
+
+def test_start_tells_if_the_installation_failed(monkeypatch):
+    def run(command, check, **_):
+        assert check
+        raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(updater.subprocess, "run", run)
+    with pytest.raises(updater.UpdateError):
+        updater.start()
+    updater.restart()

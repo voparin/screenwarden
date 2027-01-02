@@ -244,3 +244,9 @@ def test_an_installed_version_that_does_not_work_is_told(parent):
         assert (device["version"], device["update_error"]) == ("0.10.0", failed["error"])
     parent.sync(new)  # it works now
     assert parent.device()["update_error"] is None
+
+
+def test_the_laptop_learns_of_a_newer_version(parent):
+    assert parent.sync()["newer_version"] == "0.10.0"
+    assert parent.sync({"platform": "linux", "version": "0.10.0"})["newer_version"] is None
+    assert "newer_version" not in parent.sync({"platform": "android", "version": "0.3.0"})

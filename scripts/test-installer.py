@@ -194,6 +194,7 @@ def main():
     assert "Mára maradt: 2 óra 0 perc" in seen["kid"] and "parent_page=None" in seen["kid"]
     assert seen["guest"].strip().splitlines()[-1] == "None"
     assert "'kid'" in seen["mum"] and API in seen["mum"]
+    assert all(" version='" in seen[user] for user in ("kid", "mum")), seen
 
     # The child cannot forge what the icons show, nor see the admin's copy
     files = "/run/screenwarden/users/kid.json /run/screenwarden/users/admin/kid.json"

@@ -114,14 +114,18 @@ def run():
     def refresh_states():
         # Extra time or a new limit counts at once, not from the next tick
         for username, tracker in trackers.items():
-            prev_state = tracker.state
-            tracker.refresh(date.today())
-            if tracker.state != prev_state:
-                _handle_state_change(tracker.state, prev_state, enforcers[username], tracker)
+            try:
+                prev_state = tracker.state
+                tracker.refresh(date.today())
+                if tracker.state != prev_state:
+                    _handle_state_change(tracker.state, prev_state, enforcers[username], tracker)
+            except Exception:
+                logger.exception("Could not work out the time left of %s", username)
 
     running = True
     cloud_ok_at: float | None = None
     revoked = False
+    newer_version: str | None = None
     synced = True
     sent_old = False
     cleaned_on: date | None = None
@@ -146,15 +150,20 @@ def run():
             now = datetime.now()
             today = date.today()
 
+            errors = False
             for username, tracker in trackers.items():
-                detector = detectors[username]
-                enforcer = enforcers[username]
-                active = detector.is_active()
-                prev_state = tracker.state
-                tracker.tick(active=active, now=now, today=today)
+                active = False
+                # Nothing that fails for one child may keep the lock from coming
+                try:
+                    active = detectors[username].is_active()
+                    prev_state = tracker.state
+                    tracker.tick(active=active, now=now, today=today)
 
-                if tracker.state != prev_state:
-                    _handle_state_change(tracker.state, prev_state, enforcer, tracker)
+                    if tracker.state != prev_state:
+                        _handle_state_change(tracker.state, prev_state, enforcers[username], tracker)
+                except Exception:
+                    errors = True
+                    logger.exception("Could not count the time of %s", username)
                 # Kept only for the parent page
                 if active and cloud and not revoked:
                     try:
@@ -164,6 +173,8 @@ def run():
                         logger.exception("Could not record the apps of %s", username)
 
             enforce_locks()
+            # Kept only in memory, a restart would give the time back
+            limits_work = not errors and db.saved
 
             # Cloud sync — runs after local enforcement, never disrupts it
             if cloud:
@@ -186,6 +197,7 @@ def run():
                         cloud_ok_at = time.time()
                         revoked = False
                         synced = True
+                        newer_version = result.newer_version
                     if result.revoked:
                         revoked = True
                         # Back to the limits set on this computer
@@ -231,7 +243,7 @@ def run():
                     try:
                         if None not in apps.values():
                             db.mark_synced(day, pairing)
-                        if time.monotonic() - started_at > PROVEN_SECONDS:
+                        if limits_work and time.monotonic() - started_at > PROVEN_SECONDS:
                             updates.works()
                     except Exception:
                         logger.exception("Could not note what was sent")
@@ -250,9 +262,9 @@ def run():
                 except Exception:
                     logger.exception("Could not delete old app lists")
 
-            _write_status(trackers, db, today, cloud_ok_at)
+            _write_status(trackers, db, today, cloud_ok_at, limits_work)
             _write_tray_statuses(trackers, db, today, config.cloud.api_url if cloud else None,
-                                 pairing if cloud and not revoked else None)
+                                 pairing if cloud and not revoked else None, newer_version)
 
         except Exception:
             logger.exception("Unhandled error in daemon loop")
@@ -290,13 +302,15 @@ def _unsynced_day(db: Database, today: date, pairing: str) -> date | None:
         return None
 
 
-def _write_status(trackers: dict[str, Tracker], db: Database, today: date, cloud_ok_at: float | None):
+def _write_status(trackers: dict[str, Tracker], db: Database, today: date, cloud_ok_at: float | None,
+                  limits_work: bool):
     """What the installer reads to tell whether everything works. Root only."""
     status = {
         "version": VERSION,
         "pid": os.getpid(),
         "updated_at": time.time(),
         "cloud_ok_at": cloud_ok_at,
+        "limits_work": limits_work,
         "users": {
             username: {
                 "state": tracker.state.name,
@@ -363,7 +377,7 @@ def _private_gid(username: str) -> int:
 
 
 def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date, parent_page: str | None,
-                         pairing: str | None = None):
+                         pairing: str | None = None, newer_version: str | None = None):
     """What the tray icon shows: one file per child for them, one more for admins."""
     for_child = Path(TRAY_DIR)
     for_admins = for_child / "admin"
@@ -381,6 +395,7 @@ def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date
         limit = tracker._config.daily_limit_seconds + db.get_granted_seconds(username, today)
         status = {
             "updated_at": time.time(),
+            "version": VERSION,
             "state": tracker.state.name,
             "used_seconds": used,
             "remaining_seconds": max(0, limit - used),
@@ -390,7 +405,10 @@ def _write_tray_statuses(trackers: dict[str, Tracker], db: Database, today: date
             # Nobody is watched in secret
             own = {**status, "apps": (_apps(db, username, today, pairing) or [])[:5]} if pairing else status
             _write_json(for_child / f"{username}.json", own, _private_gid(username))
-            _write_json(for_admins / f"{username}.json", {**status, "parent_page": parent_page}, _admin_gid())
+            # Right after an update the server still goes by the version before it
+            newer = newer_version if newer_version != VERSION else None
+            for_admin = {**status, "parent_page": parent_page, "newer_version": newer}
+            _write_json(for_admins / f"{username}.json", for_admin, _admin_gid())
         except (OSError, KeyError) as e:
             logger.warning("Could not write the tray status of %s: %s", username, e)
 

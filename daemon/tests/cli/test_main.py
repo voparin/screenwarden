@@ -140,6 +140,7 @@ def test_a_bad_code_still_leaves_a_working_limit(computer, capsys):
 @pytest.mark.parametrize("status, message", [
     (None, "did not start"),
     ({"cloud_ok_at": None}, "did not answer yet"),
+    ({"cloud_ok_at": 1.0, "limits_work": False}, "Is the disk full?"),
 ])
 def test_does_not_claim_success_when_something_is_down(computer, capsys, status, message):
     computer.status = status
@@ -254,3 +255,30 @@ def test_no_system_python_only_means_no_icon(desktops, capsys, monkeypatch):
     monkeypatch.setattr(cli.subprocess, "run", run)
     cli._start_trays(["alex"])
     assert "packages are missing" in capsys.readouterr().out
+
+
+def test_a_file_that_cannot_be_written_stays_as_it_was(tmp_path, monkeypatch):
+    path = tmp_path / "screenwarden.service"
+    cli._write(path, "old")
+    with monkeypatch.context() as m:
+        m.setattr(cli.os, "replace", lambda *_: (_ for _ in ()).throw(OSError("full")))
+        with pytest.raises(OSError):
+            cli._write(path, "new")
+    assert path.read_text() == "old" and list(tmp_path.iterdir()) == [path]
+    assert path.stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.parametrize("step, error", [
+    ("_install_tray", OSError("read-only")),
+    ("_start_trays", OSError("read-only")),
+    ("_start_trays", UnicodeDecodeError("utf-8", b"\xc3", 0, 1, "read-only")),
+])
+def test_a_problem_with_the_icon_does_not_fail_the_installation(computer, monkeypatch, capsys, step, error):
+    def fail(*_):
+        raise error
+
+    monkeypatch.setattr(cli, "_install_tray", lambda: True)
+    monkeypatch.setattr(cli, step, fail)
+    computer.install("SW-ABC123")
+    out = capsys.readouterr().out
+    assert "read-only" in out and out.strip().endswith("Done.")

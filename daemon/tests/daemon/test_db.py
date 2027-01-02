@@ -114,3 +114,50 @@ def test_unsynced_days(db):
     db.mark_synced(date(2027, 1, 1), "p")
     db.mark_synced(date(2027, 1, 2), "p")
     assert db.unsynced_day_before(today, "p") is None
+
+
+def test_time_counts_on_while_the_disk_is_full(tmp_path):
+    path, day = str(tmp_path / "usage.db"), date(2027, 1, 2)
+    db = Database(path)
+    db.init_schema()
+    db.add_usage_seconds("alex", day, 30)
+    db._conn.execute("PRAGMA query_only = 1")
+    db.add_usage_seconds("alex", day, 30)
+    db.add_usage_seconds("alex", day, 30)
+    assert db.get_usage_today("alex", day) == 90
+    db._conn.execute("PRAGMA query_only = 0")
+    db.add_usage_seconds("bea", day, 30)
+    assert db.get_usage_today("alex", day) == 90
+    db.close()
+    db = Database(path)
+    assert (db.get_usage_today("alex", day), db.get_usage_today("bea", day)) == (90, 30)
+    db.close()
+
+
+def test_extra_time_counts_while_the_disk_is_full(tmp_path):
+    path, now = str(tmp_path / "usage.db"), datetime(2027, 1, 2, 12)
+    db = Database(path)
+    db.init_schema()
+    db._conn.execute("PRAGMA query_only = 1")
+    db.add_time_grant("alex", now, 1800, None)
+    db.add_usage_seconds("alex", now.date(), 30)
+    assert db.get_granted_seconds("alex", now.date()) == 1800
+    assert db.get_granted_seconds("alex", date(2027, 1, 3)) == db.get_granted_seconds("bea", now.date()) == 0
+    db._conn.execute("PRAGMA query_only = 0")
+    db.save()
+    db.save()
+    db.close()
+    db = Database(path)
+    assert db.get_granted_seconds("alex", now.date()) == 1800
+    assert db.get_usage_today("alex", now.date()) == 30
+    db.close()
+
+
+def test_a_huge_grant_does_not_stop_the_clock(tmp_path):
+    db, now = Database(str(tmp_path / "usage.db")), datetime(2027, 1, 2, 12)
+    db.init_schema()
+    db.add_time_grant("alex", now, 10 ** 30, None)
+    db.add_usage_seconds("alex", now.date(), 30)
+    assert db.saved
+    assert (db.get_granted_seconds("alex", now.date()), db.get_usage_today("alex", now.date())) == (86400, 30)
+    db.close()

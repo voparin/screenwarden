@@ -14,6 +14,8 @@ class View:
     label: str
     lines: list[str] = field(default_factory=list)
     parent_page: str | None = None
+    version: str | None = None
+    newer_version: str | None = None
 
 
 def read_statuses(directory: Path, me: str) -> dict[str, dict]:
@@ -74,6 +76,7 @@ def build_view(statuses: dict[str, dict], me: str, now: float | None = None) -> 
             _short(mine["remaining_seconds"]),
             [_state_line(mine), f"Ma eddig: {duration(mine['used_seconds'])}",
              *(["Ma futott (a szülőd is látja):", *apps] if apps else [])],
+            version=mine.get("version"),
         )
 
     lines = []
@@ -86,4 +89,6 @@ def build_view(statuses: dict[str, dict], me: str, now: float | None = None) -> 
         _short(first["remaining_seconds"]) if len(statuses) == 1 else "",
         lines,
         first.get("parent_page"),
+        first.get("version"),
+        first.get("newer_version"),
     )
