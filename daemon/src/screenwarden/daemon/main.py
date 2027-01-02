@@ -123,6 +123,7 @@ def run():
     cloud_ok_at: float | None = None
     revoked = False
     synced = True
+    sent_old = False
     cleaned_on: date | None = None
     started_at = time.monotonic()
 
@@ -167,9 +168,10 @@ def run():
             # Cloud sync — runs after local enforcement, never disrupts it
             if cloud:
                 result = SyncResult()
-                # One day at a time. After a failure today's numbers come first again, so
-                # that an old day the server does not want cannot hold up extra time.
-                day = (synced and _unsynced_day(db, today, pairing)) or today
+                # One day at a time, and after an old one always today. So an old day that
+                # cannot be sent, or not be noted as sent, holds nothing up.
+                day = (synced and not sent_old and _unsynced_day(db, today, pairing)) or today
+                sent_old = day != today
                 synced = False
                 apps = {u: _apps(db, u, day, pairing) for u in trackers}
                 try:

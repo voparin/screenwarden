@@ -327,7 +327,7 @@ def test_days_spent_offline_are_sent_later(tmp_path):
         daemon_main.run()
     first, second = (old[0], 100, ["App 0"]), (old[1], 101, ["App 1"])
     now = (today, 0, [])
-    assert sent == [first, second, now, second, now]
+    assert sent == [first, now, now, second, now]
 
 
 def test_unreadable_apps_hold_nothing_up():
@@ -383,3 +383,23 @@ def test_a_day_is_only_done_if_its_apps_were_sent(tmp_path):
         daemon_main.run()
     assert done.call_count == sync.call_count - 1
     assert 0 < works.call_count < 5
+
+
+def test_an_old_day_that_stays_does_not_hold_up_today(tmp_path):
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text("cloud: {device_token: token}\nusers: {}\n")
+    today, old = date.today(), date(2026, 12, 1)
+    with (
+        patch.object(daemon_main, "DB_PATH", str(tmp_path / "usage.db")),
+        patch.object(daemon_main, "STATUS_PATH", str(tmp_path / "status.json")),
+        patch.object(daemon_main, "CONFIG_PATH", str(config_path)),
+        patch.object(daemon_main.uvicorn, "run"),
+        patch.object(daemon_main.signal, "signal"),
+        FakeTime(end=120).patch(),
+        patch.object(daemon_main.CloudSync, "sync", return_value=SyncResult(ok=True)) as sync,
+        patch.object(daemon_main.Database, "unsynced_day_before", return_value=old),
+        patch.object(daemon_main.Database, "mark_synced", side_effect=OSError),
+        pytest.raises(StopLoop),
+    ):
+        daemon_main.run()
+    assert [call.kwargs["today"] for call in sync.call_args_list] == [old, today, old, today]
