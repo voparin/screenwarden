@@ -10,7 +10,7 @@ def make_router(db: Database, config: Config, auth):
 
     @router.post("/grants")
     def post_grant(
-        minutes: int = Form(...),
+        minutes: int = Form(..., ge=-24 * 60, le=24 * 60),
         reason: str = Form(""),
         _: str = Depends(auth),
     ):

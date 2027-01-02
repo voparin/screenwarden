@@ -133,7 +133,7 @@ def assign_child(
 
 
 class GrantRequest(BaseModel):
-    extra_minutes: int = Field(..., gt=0, description="Must be positive")
+    extra_minutes: int = Field(..., gt=0, le=24 * 60)
     reason: Optional[str] = None
 
 

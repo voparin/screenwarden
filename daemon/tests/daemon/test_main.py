@@ -410,8 +410,10 @@ def test_an_old_day_that_stays_does_not_hold_up_today(tmp_path):
     assert [call.kwargs["today"] for call in sync.call_args_list] == [old, today, old, today]
 
 
-def test_the_lock_comes_with_a_full_disk(tmp_path):
-    """And for one child even if everything fails for the other."""
+@pytest.mark.parametrize("full, broken, works", [
+    (True, False, False), (False, True, False), (False, False, True),
+])
+def test_the_lock_comes_even_with_a_full_disk_or_an_error(tmp_path, full, broken, works):
     config_path = tmp_path / "config.yaml"
     limits = "{daily_limit_minutes: 1, warning_minutes: 0, grace_minutes: 0}"
     config_path.write_text(f"users: {{bea: {limits}, jakob: {limits}}}\n")
@@ -419,10 +421,10 @@ def test_the_lock_comes_with_a_full_disk(tmp_path):
 
     def then_full(db):
         real_init(db)
-        db._conn.execute("PRAGMA query_only = 1")
+        db._conn.execute(f"PRAGMA query_only = {int(full)}")
 
     def is_active(detector):
-        if detector._username == "bea":
+        if broken and detector._username == "bea":
             raise OSError("broken")
         return True
 
@@ -440,4 +442,5 @@ def test_the_lock_comes_with_a_full_disk(tmp_path):
     ):
         daemon_main.run()
     assert lock.called
-    assert not (tmp_path / "status.json").exists()  # an update to such a version is taken back
+    # Without it, an update to this version is taken back
+    assert (tmp_path / "status.json").exists() == works

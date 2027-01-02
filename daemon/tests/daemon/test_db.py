@@ -151,3 +151,13 @@ def test_extra_time_counts_while_the_disk_is_full(tmp_path):
     assert db.get_granted_seconds("alex", now.date()) == 1800
     assert db.get_usage_today("alex", now.date()) == 30
     db.close()
+
+
+def test_a_huge_grant_does_not_stop_the_clock(tmp_path):
+    db, now = Database(str(tmp_path / "usage.db")), datetime(2027, 1, 2, 12)
+    db.init_schema()
+    db.add_time_grant("alex", now, 10 ** 30, None)
+    db.add_usage_seconds("alex", now.date(), 30)
+    assert db.saved
+    assert (db.get_granted_seconds("alex", now.date()), db.get_usage_today("alex", now.date())) == (86400, 30)
+    db.close()

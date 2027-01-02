@@ -150,7 +150,7 @@ def run():
             now = datetime.now()
             today = date.today()
 
-            limits_work = True
+            errors = False
             for username, tracker in trackers.items():
                 active = False
                 # Nothing that fails for one child may keep the lock from coming
@@ -162,7 +162,7 @@ def run():
                     if tracker.state != prev_state:
                         _handle_state_change(tracker.state, prev_state, enforcers[username], tracker)
                 except Exception:
-                    limits_work = False
+                    errors = True
                     logger.exception("Could not count the time of %s", username)
                 # Kept only for the parent page
                 if active and cloud and not revoked:
@@ -173,6 +173,8 @@ def run():
                         logger.exception("Could not record the apps of %s", username)
 
             enforce_locks()
+            # Kept only in memory, a restart would give the time back
+            limits_work = not errors and db.saved
 
             # Cloud sync — runs after local enforcement, never disrupts it
             if cloud:

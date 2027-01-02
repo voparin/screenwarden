@@ -9,6 +9,7 @@ from screenwarden.daemon.apps import INCOMPLETE, Running
 logger = logging.getLogger(__name__)
 
 MAX_OWN_NAMES = 50
+DAY_SECONDS = 24 * 3600
 
 
 class Database:
@@ -94,6 +95,11 @@ class Database:
             self._unsaved[key] = self._unsaved.get(key, 0) + seconds
             self._save()
 
+    @property
+    def saved(self) -> bool:
+        with self._lock:
+            return not self._unsaved and not self._unsaved_grants
+
     def save(self):
         """Tries again what could not be written."""
         with self._lock:
@@ -117,7 +123,7 @@ class Database:
             self._conn.commit()
             self._unsaved.clear()
             self._unsaved_grants.clear()
-        except sqlite3.Error as e:
+        except Exception as e:
             logger.error("Could not save the time used or given, keeping it in memory: %s", e)
             # Or a later commit would save it, and it would count twice
             self._conn.rollback()
@@ -191,6 +197,8 @@ class Database:
         reason: Optional[str],
     ):
         with self._lock:
+            # More than a day is no different, and a huge number could not be written, ever
+            extra_seconds = max(-DAY_SECONDS, min(extra_seconds, DAY_SECONDS))
             self._unsaved_grants.append((user, granted_at.isoformat(), extra_seconds, reason))
             self._save()
 
